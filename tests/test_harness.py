@@ -1,0 +1,87 @@
+from argparse import Namespace
+from contextlib import contextmanager
+import importlib.machinery
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+path = Path(__file__).resolve().parents[1] / "bin/iphone-harness"
+loader = importlib.machinery.SourceFileLoader("harness", str(path))
+harness = importlib.util.module_from_spec(importlib.util.spec_from_loader("harness", loader))
+loader.exec_module(harness)
+SE3 = "1 connected, automatic:\n→ controlled Test (iPhone14,6 iOS 27.3.1, 11111111-1111111111111111)"
+
+
+class Client:
+    def __init__(self, inventory=SE3):
+        self.inventory = inventory
+        self.calls = []
+
+    def call(self, name, arguments):
+        self.calls.append((name, arguments))
+        if name == "iphone_list_devices":
+            return {"content": [{"type": "text", "text": self.inventory}]}
+        if name == "iphone_tap":
+            return {"isError": True, "content": []}
+        return {"content": []}
+
+
+class HarnessTests(unittest.TestCase):
+    def test_guard_refuses_ambiguous_connection(self):
+        client = Client(SE3.replace("1 connected", "2 connected"))
+        with self.assertRaises(harness.ConnectorError):
+            harness.guarded_call(client, "iphone_tap", {"x": 10, "y": 10})
+        self.assertEqual(client.calls, [("iphone_list_devices", {})])
+
+    def test_sequence_reuses_connection_and_closes_before_releasing_lease(self):
+        client = Client()
+        events = []
+
+        @contextmanager
+        def connection(*_):
+            events.append("connect")
+            try:
+                yield client
+            finally:
+                events.append("disconnect")
+
+        @contextmanager
+        def lease():
+            events.append("lock")
+            try:
+                yield
+            finally:
+                events.append("unlock")
+
+        requests = [
+            {"id": "status", "tool": "iphone_status"},
+            {"id": "elements", "tool": "iphone_list_elements"},
+            {"id": "tap", "tool": "iphone_tap", "arguments": {"x": 10, "y": 10}},
+            {"id": "later", "tool": "iphone_status"},
+        ]
+        stdin = io.StringIO("\n".join(map(json.dumps, requests)))
+        stdout = io.StringIO()
+        with patch.object(harness, "mcp_session", connection), patch.object(harness, "lease", lease), \
+                patch("sys.stdin", stdin), patch("sys.stdout", stdout):
+            self.assertEqual(harness.run_sequence(Namespace(developer=False, timeout=1)), 1)
+        self.assertEqual(events, ["connect", "lock", "disconnect", "unlock"])
+        self.assertEqual([json.loads(line)["id"] for line in stdout.getvalue().splitlines()], ["status", "elements", "tap"])
+        self.assertNotIn(("iphone_status", {}), client.calls[1:])
+
+    def test_image_output_is_private_and_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "screen.jpg"
+            def image():
+                return {"content": [{"type": "image", "data": "eA=="}]}
+            result = image()
+            harness.save_image(result, path)
+            self.assertEqual(path.read_bytes(), b"x")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn("data", result["content"][0])
+            with self.assertRaises(FileExistsError):
+                harness.save_image(image(), path)

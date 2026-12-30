@@ -1,0 +1,20 @@
+{
+  "cgv": {
+    "name": "CGV",
+    "bundle_id": "co.kr.cgv.cjcgv",
+    "use": "극장과 상영시간 비교, 좌석 및 예매 가격 확인",
+    "store": "itms-apps://apps.apple.com/kr/app/cgv/id6738896323"
+  },
+  "coupang": {
+    "name": "쿠팡",
+    "bundle_id": "com.coupang.Coupang",
+    "use": "상품, 옵션, 가격과 배송 조건 비교",
+    "store": "itms-apps://apps.apple.com/kr/app/id454434967"
+  },
+  "naver": {
+    "name": "네이버",
+    "bundle_id": "com.nhncorp.NaverSearch",
+    "use": "장소 검색, 영업시간과 예약 가능 여부 확인",
+    "store": "itms-apps://apps.apple.com/kr/app/id393499958"
+  }
+}

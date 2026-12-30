@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""Local iPhone connector. The installed MCP server owns the device and tool schemas."""
+
+import argparse
+import base64
+from contextlib import ExitStack, contextmanager, nullcontext
+from datetime import datetime
+import json
+import math
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import subprocess
+import sys
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+LEGACY = ROOT.parent / "iphone-control"
+DEFAULT_LOCK = LEGACY / ".phone-lock" if (LEGACY / "bin/phone").is_file() else ROOT / ".phone-lock"
+LOCK = Path(os.environ.get("IPHONE_HARNESS_LOCK", DEFAULT_LOCK)).expanduser()
+OWNER = LOCK / "owner"
+BACKEND = Path(os.environ.get("IPHONE_HARNESS_BACKEND", Path.home() / ".local/bin/iphone-control")).expanduser()
+SOCKET = Path(os.environ.get("IPHONE_HARNESS_SOCKET", Path.home() / ".local/share/iphone-control/ctl.sock")).expanduser()
+MODEL = os.environ.get("IPHONE_HARNESS_MODEL", "iPhone14,6")
+DEVICE = re.compile(rf"^→ controlled .*?\({re.escape(MODEL)} [^,\n]+, ([0-9a-fA-F-]+)\)", re.MULTILINE)
+PASSIVE_TOOLS = {"iphone_status", "iphone_list_devices", "iphone_confirm"}
+
+
+class ConnectorError(Exception):
+    pass
+
+
+def text_result(result):
+    return "\n".join(item["text"] for item in result.get("content", []) if item.get("type") == "text")
+
+
+def device_id(listing):
+    match = DEVICE.search(listing)
+    return match[1] if match and re.search(r"^1 connected\b", listing, re.MULTILINE) else None
+
+
+def backend(*args):
+    return subprocess.run(
+        [BACKEND, "--socket", SOCKET, *args],
+        capture_output=True, text=True, timeout=15,
+        env={**os.environ, "IPHONE_CONTROL_LANG": "en"},
+    )
+
+
+def current_owner():
+    try:
+        return OWNER.read_text().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def take_lock(name):
+    if not name or any(char.isspace() for char in name):
+        raise ConnectorError("잠금 이름은 공백 없이 입력해 주세요.")
+    try:
+        LOCK.mkdir()
+    except FileExistsError:
+        raise ConnectorError(f"이미 사용 중: {current_owner() or '잠금 생성 중'}") from None
+    try:
+        OWNER.write_text(f"{name} {datetime.now():%F %T}\n")
+    except BaseException:
+        OWNER.unlink(missing_ok=True)
+        LOCK.rmdir()
+        raise
+
+
+def release_lock(name):
+    if not LOCK.is_dir():
+        return False
+    owner = current_owner()
+    if not owner.startswith(f"{name} "):
+        raise ConnectorError(f"다른 작업의 잠금입니다: {owner or '소유자 미확인'}")
+    OWNER.unlink()
+    LOCK.rmdir()
+    return True
+
+
+@contextmanager
+def lease():
+    name = f"cli-{os.getpid()}"
+    take_lock(name)
+    try:
+        yield
+    finally:
+        release_lock(name)
+
+
+class McpClient:
+    def __init__(self, process, timeout):
+        self.process = process
+        self.timeout = timeout
+        self.request_id = 0
+        self.buffer = bytearray()
+
+    def send(self, method, params=None, request_id=None):
+        message = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            message["params"] = params
+        if request_id is not None:
+            message["id"] = request_id
+        self.process.stdin.write(json.dumps(message).encode() + b"\n")
+        self.process.stdin.flush()
+
+    def read(self, deadline):
+        fd = self.process.stdout.fileno()
+        while (end := self.buffer.find(b"\n")) < 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+                raise ConnectorError("MCP 응답 시간이 초과됐습니다. 조작 요청이었다면 폰 상태를 확인한 뒤 재시도하세요.")
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                raise ConnectorError("아이폰 MCP 연결이 닫혔습니다.")
+            self.buffer.extend(chunk)
+            if len(self.buffer) > 32 * 1024 * 1024:
+                raise ConnectorError("MCP 응답 크기 한도를 초과했습니다.")
+        line = self.buffer[:end]
+        del self.buffer[:end + 1]
+        return json.loads(line)
+
+    def request(self, method, params=None):
+        self.request_id += 1
+        self.send(method, params or {}, self.request_id)
+        deadline = time.monotonic() + self.timeout
+        while True:
+            response = self.read(deadline)
+            if response.get("id") != self.request_id:
+                continue
+            if "error" in response:
+                raise ConnectorError(response["error"].get("message", "MCP 요청에 실패했습니다."))
+            return response["result"]
+
+    def tools(self):
+        tools, cursors = [], set()
+        params = {}
+        while True:
+            result = self.request("tools/list", params)
+            tools.extend(result["tools"])
+            cursor = result.get("nextCursor")
+            if not cursor:
+                return tools
+            if cursor in cursors:
+                raise ConnectorError("MCP 기능 목록이 같은 페이지를 반복했습니다.")
+            cursors.add(cursor)
+            params = {"cursor": cursor}
+
+    def call(self, name, arguments):
+        return self.request("tools/call", {"name": name, "arguments": arguments})
+
+
+@contextmanager
+def mcp_session(developer, timeout):
+    process = subprocess.Popen(
+        [BACKEND, "--socket", SOCKET, "mcp", "--local"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env={**os.environ, "IPHONE_CONTROL_LANG": "en", "IPHONE_CONTROL_DEV_TOOLS": "1" if developer else "0"},
+    )
+    try:
+        client = McpClient(process, timeout)
+        client.request("initialize", {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "iphone-harness", "version": "1"},
+        })
+        client.send("notifications/initialized")
+        yield client
+    finally:
+        try:
+            process.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        finally:
+            process.stdout.close()
+
+
+def emit_json(value):
+    print(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def verify_output(path):
+    if os.path.lexists(path):
+        raise ConnectorError(f"파일이 이미 있습니다: {path}")
+    if not path.parent.is_dir():
+        raise ConnectorError(f"저장 폴더가 없습니다: {path.parent}")
+
+
+def save_image(result, path):
+    images = [item for item in result.get("content", []) if item.get("type") == "image"]
+    if len(images) != 1:
+        raise ConnectorError("저장할 이미지가 한 장이어야 합니다. 호출 결과를 확인해 주세요.")
+    image = images[0]
+    data = base64.b64decode(image["data"], validate=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as output:
+        output.write(data)
+    image.pop("data")
+    image["path"] = str(path)
+
+
+def print_call(result, options):
+    if options.output and not result.get("isError"):
+        save_image(result, options.output)
+        if not options.json:
+            print(f"저장: {options.output}")
+    if options.json:
+        emit_json(result)
+    else:
+        text = text_result(result)
+        if text:
+            print(text, file=sys.stderr if result.get("isError") else sys.stdout)
+        if not options.output and any(item.get("type") == "image" for item in result.get("content", [])):
+            print("이미지 결과는 --output으로 저장하거나 --json으로 받을 수 있습니다.", file=sys.stderr)
+    return int(bool(result.get("isError")))
+
+
+def positive_seconds(value):
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("0보다 큰 유한한 초 단위 값이 필요합니다.")
+    return seconds
+
+
+def guarded_call(client, name, arguments):
+    if name not in PASSIVE_TOOLS:
+        inventory = client.call("iphone_list_devices", {})
+        udid = device_id(text_result(inventory))
+        if inventory.get("isError") or not udid:
+            raise ConnectorError(f"{MODEL} 기기가 단독 제어 대상으로 연결되지 않아 요청을 중단했습니다.")
+        if name == "iphone_select_device" and str(arguments.get("device", "")).lower() != udid.lower():
+            raise ConnectorError("기기 선택에는 현재 연결된 대상의 정확한 UDID가 필요합니다.")
+    return client.call(name, arguments)
+
+
+def call_tool(options, name, arguments):
+    if not isinstance(arguments, dict):
+        raise ConnectorError("--args는 JSON 객체여야 합니다.")
+    if options.output:
+        verify_output(options.output)
+    with (nullcontext() if name in PASSIVE_TOOLS else lease()), mcp_session(options.developer, options.timeout) as client:
+        return print_call(guarded_call(client, name, arguments), options)
+
+
+def run_sequence(options):
+    """One line per request. Keep one MCP process and one lease for the entire sequence."""
+    held = False
+    with ExitStack() as leases, mcp_session(options.developer, options.timeout) as client:
+        for number, line in enumerate(sys.stdin, start=1):
+            if not line.strip():
+                continue
+            request_id = number
+            start = time.monotonic()
+            try:
+                request = json.loads(line)
+                if not isinstance(request, dict):
+                    raise ConnectorError("각 줄에는 JSON 객체가 필요합니다.")
+                request_id = request.get("id", number)
+                name, args = request.get("tool"), request.get("arguments", {})
+                if not isinstance(name, str) or not name.startswith("iphone_") or not isinstance(args, dict):
+                    raise ConnectorError("각 요청에 iphone_* 도구 이름과 arguments 객체가 필요합니다.")
+                output = request.get("output")
+                if output is not None and not isinstance(output, str):
+                    raise ConnectorError("output은 저장할 이미지의 파일 경로입니다.")
+                if output is not None:
+                    output = Path(output)
+                    verify_output(output)
+                if not held and name not in PASSIVE_TOOLS:
+                    leases.enter_context(lease())
+                    held = True
+                result = guarded_call(client, name, args)
+                if output is not None and not result.get("isError"):
+                    save_image(result, output)
+                response = {"id": request_id, "result": result, "elapsed_ms": round((time.monotonic() - start) * 1000)}
+                print(json.dumps(response, ensure_ascii=False), flush=True)
+                if result.get("isError"):
+                    return 1
+            except (ConnectorError, OSError, ValueError) as error:
+                print(json.dumps({"id": request_id, "error": str(error)}, ensure_ascii=False), flush=True)
+                return 1
+    return 0
+
+
+def parser():
+    cli = argparse.ArgumentParser(description="아이폰 제어 하네스")
+    commands = cli.add_subparsers(dest="command", required=True)
+    commands.add_parser("status", help="연결과 작업 잠금 확인")
+    commands.add_parser("doctor", help="iphone-control 데몬과 연결 진단")
+    commands.add_parser("lock", help="직접 MCP를 사용할 때 작업 잠금 획득").add_argument("name")
+    commands.add_parser("unlock", help="내 작업 잠금 해제").add_argument("name")
+    tools = commands.add_parser("tools", help="설치된 MCP 기능 목록")
+    describe = commands.add_parser("describe", help="기능 설명과 입력 JSON 스키마")
+    call = commands.add_parser("call", help="MCP 기능 한 개 호출")
+    run = commands.add_parser("session", help="JSONL 요청을 같은 MCP 연결에서 순서대로 실행")
+    apps = commands.add_parser("apps", help="쇼핑, 검색, 영화·교통용 앱 카탈로그")
+    apps.add_argument("--json", action="store_true")
+    store = commands.add_parser("store", help="앱 카탈로그에 있는 App Store 페이지 열기")
+    launch = commands.add_parser("launch", help="앱 카탈로그의 정확한 번들 ID로 앱 열기")
+    for command in (store, launch):
+        command.add_argument("app")
+        command.add_argument("--json", action="store_true")
+        command.set_defaults(output=None)
+    for command in (tools, describe, call, run, store, launch):
+        command.add_argument("--developer", action="store_true", help="옵트인 개발자 도구 포함")
+        command.add_argument("--timeout", type=positive_seconds, default=120, help="MCP 요청별 제한 시간(초)")
+    tools.add_argument("--json", action="store_true")
+    describe.add_argument("tool")
+    call.add_argument("tool")
+    call.add_argument("--args", default="{}", help="JSON 객체. '-'면 표준 입력에서 읽음")
+    call.add_argument("--json", action="store_true", help="MCP 결과를 JSON으로 출력")
+    call.add_argument("--output", type=Path, help="이미지 한 장을 새 파일에 저장")
+    return cli
+
+
+def run(options):
+    if options.command == "status":
+        local = backend("devices")
+        print(f"폰: {MODEL} 연결됨" if local.returncode == 0 and device_id(local.stdout) else f"폰: {MODEL} 단독 연결 확인 안 됨")
+        print(f"잠금: {current_owner() or '생성 중'}" if LOCK.exists() else "잠금: 없음")
+        return 0
+    if options.command == "lock":
+        local = backend("devices")
+        if local.returncode or not device_id(local.stdout):
+            raise ConnectorError(f"{MODEL} 기기가 단독 제어 대상으로 연결되지 않아 잠금을 잡지 않았습니다.")
+        take_lock(options.name)
+        print(f"잠금: {options.name}")
+        return 0
+    if options.command == "unlock":
+        print("해제" if release_lock(options.name) else "잠금 없음")
+        return 0
+    if options.command == "doctor":
+        result = backend("doctor")
+        print(result.stdout, end="")
+        if result.stderr:
+            print(result.stderr, file=sys.stderr, end="")
+        return result.returncode
+
+    if options.command == "call":
+        arguments = json.loads(sys.stdin.read() if options.args == "-" else options.args)
+        return call_tool(options, options.tool, arguments)
+    if options.command == "session":
+        return run_sequence(options)
+    if options.command in {"apps", "store", "launch"}:
+        catalog = json.loads((ROOT / "apps.json").read_text())
+        if options.command == "apps":
+            if options.json:
+                emit_json(catalog)
+            else:
+                for key, app in catalog.items():
+                    print(f"{key}  {app['name']}  {app['use']}")
+            return 0
+        app = catalog.get(options.app)
+        if not app:
+            raise ConnectorError("앱 카탈로그에서 영문 이름을 확인하세요: iphone-harness apps")
+        if options.command == "launch":
+            return call_tool(options, "iphone_launch_app", {"app": app["bundle_id"], "then": "elements"})
+        return call_tool(options, "iphone_open_url", {"url": app["store"], "then": "elements"})
+    with mcp_session(options.developer, options.timeout) as client:
+        tools = {tool["name"]: tool for tool in client.tools()}
+        if options.command == "tools":
+            if options.json:
+                emit_json({"tools": list(tools.values())})
+            else:
+                for tool in tools.values():
+                    lines = tool.get("description", "").splitlines()
+                    print(f"{tool['name']}  {lines[0] if lines else ''}")
+            return 0
+        if options.tool not in tools:
+            raise ConnectorError(f"등록된 기능이 아닙니다: {options.tool}. iphone-harness tools에서 확인하세요.")
+        emit_json(tools[options.tool])
+        return 0
+
+
+def terminate(_signal, _frame):
+    raise KeyboardInterrupt
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        sys.exit(run(parser().parse_args()))
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (ConnectorError, OSError, subprocess.TimeoutExpired, ValueError) as error:
+        print(f"iphone-harness: {error}", file=sys.stderr)
+        sys.exit(1)
