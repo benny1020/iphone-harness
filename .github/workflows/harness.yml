@@ -1,0 +1,28 @@
+name: Rust harness
+
+on:
+  push:
+    paths:
+      - backend/**
+      - companion/Sources/Capture.swift
+      - scripts/Continuity*
+      - .github/workflows/harness.yml
+  pull_request:
+    paths:
+      - backend/**
+      - companion/Sources/Capture.swift
+      - scripts/Continuity*
+      - .github/workflows/harness.yml
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: cargo test --locked --manifest-path backend/Cargo.toml
+      - run: cargo build --release --locked --manifest-path backend/Cargo.toml
+      - run: backend/target/release/iphone-harness flow examples/open-settings.json --dry-run

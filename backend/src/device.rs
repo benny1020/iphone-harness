@@ -1,13 +1,18 @@
-use anyhow::{Context, Result, bail};
-use idevice::core_device::{AppServiceClient, ImageFormat, ScreenCaptureServiceClient};
+use crate::input::InputSession;
+use anyhow::{Context, Result, bail, ensure};
+use idevice::core_device::{
+    AppServiceClient, DisplayServiceClient, ImageFormat, IndigoHidClient,
+    ScreenCaptureServiceClient, UniversalHidServiceClient,
+};
 use idevice::core_device_proxy::CoreDeviceProxy;
 use idevice::lockdown::LockdownClient;
 use idevice::provider::{IdeviceProvider, RsdProvider};
 use idevice::rsd::RsdHandshake;
 use idevice::tcp::handle::AdapterHandle;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice};
-use idevice::{IdeviceService, IdeviceSocket, RsdService};
+use idevice::{IdeviceService, IdeviceSocket, ReadWrite, RsdService};
 use serde::Serialize;
+use serde_json::{Value, json};
 
 pub struct Usb {
     address: UsbmuxdAddr,
@@ -81,10 +86,11 @@ impl Usb {
     pub async fn app_socket(&self, port: u16) -> Result<IdeviceSocket> {
         let devices = self.devices().await?;
         let selected = self.select(&devices)?;
-        if let Ok(model) = std::env::var("IPHONE_HARNESS_MODEL") {
-            if !model.is_empty() && self.info(selected).await?.model != model {
-                bail!("selected device model does not match");
-            }
+        if let Ok(model) = std::env::var("IPHONE_HARNESS_MODEL")
+            && !model.is_empty()
+            && self.info(selected).await?.model != model
+        {
+            bail!("selected device model does not match");
         }
         let provider = selected.to_provider(self.address.clone(), "iPhone Harness Media");
         let handle = provider
@@ -118,6 +124,7 @@ impl Usb {
             discovery,
             capture: None,
             apps: None,
+            input: None,
         })
     }
 }
@@ -127,9 +134,65 @@ pub struct ConnectionSession {
     discovery: RsdHandshake,
     capture: Option<ScreenCaptureServiceClient<IdeviceSocket>>,
     apps: Option<AppServiceClient<IdeviceSocket>>,
+    input: Option<InputSession>,
 }
 
 impl ConnectionSession {
+    pub fn capabilities(&self) -> Value {
+        let services = &self.discovery.services;
+        let display = services.contains_key(DisplayServiceClient::rsd_service_name().as_ref());
+        let screenshot =
+            services.contains_key(ScreenCaptureServiceClient::rsd_service_name().as_ref());
+        json!({
+            "app_service_advertised": services.contains_key(AppServiceClient::rsd_service_name().as_ref()),
+            "screenshot_service_advertised": screenshot,
+            "screen_ocr_available": screenshot && cfg!(target_os = "macos"),
+            "touch_services_advertised": display && services.contains_key(UniversalHidServiceClient::rsd_service_name().as_ref()),
+            "button_and_keyboard_services_advertised": display && services.contains_key(IndigoHidClient::rsd_service_name().as_ref()),
+        })
+    }
+
+    pub async fn pointer(&mut self) -> Result<&mut UniversalHidServiceClient<Box<dyn ReadWrite>>> {
+        ensure!(
+            self.capabilities()["touch_services_advertised"] == true,
+            "the selected iPhone does not advertise remote touch services"
+        );
+        if self.input.is_none() {
+            self.input = Some(InputSession::start(&mut self.transport, &mut self.discovery).await?);
+        }
+        let input = self.input.as_mut().unwrap();
+        if input.pointer.is_none() {
+            input.pointer = Some(
+                UniversalHidServiceClient::connect_rsd(&mut self.transport, &mut self.discovery)
+                    .await?,
+            );
+        }
+        Ok(input.pointer.as_mut().unwrap())
+    }
+
+    pub async fn keys(&mut self) -> Result<&mut IndigoHidClient<Box<dyn ReadWrite>>> {
+        ensure!(
+            self.capabilities()["button_and_keyboard_services_advertised"] == true,
+            "the selected iPhone does not advertise remote button and keyboard services"
+        );
+        if self.input.is_none() {
+            self.input = Some(InputSession::start(&mut self.transport, &mut self.discovery).await?);
+        }
+        let input = self.input.as_mut().unwrap();
+        if input.keys.is_none() {
+            input.keys =
+                Some(IndigoHidClient::connect_rsd(&mut self.transport, &mut self.discovery).await?);
+        }
+        Ok(input.keys.as_mut().unwrap())
+    }
+
+    pub async fn stop_input(&mut self) -> Result<()> {
+        if let Some(mut input) = self.input.take() {
+            input.stop().await?;
+        }
+        Ok(())
+    }
+
     pub async fn screenshot(&mut self) -> Result<Vec<u8>> {
         if self.capture.is_none() {
             self.capture = Some(

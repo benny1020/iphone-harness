@@ -1,4 +1,5 @@
 use crate::device::Usb;
+use crate::lease::Lease;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ const CAPTURE_LIMIT: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Operation {
+pub(crate) enum Operation {
     Status,
     Photo,
     Audio,
@@ -59,7 +60,7 @@ struct Header {
 }
 
 impl Operation {
-    fn output(self) -> Option<(&'static str, &'static str)> {
+    pub(crate) fn output(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::Photo => Some(("image/jpeg", "jpg")),
             Self::Audio => Some(("audio/mp4", "m4a")),
@@ -199,16 +200,59 @@ pub async fn run() -> Result<()> {
     );
     let input: Input =
         serde_json::from_slice(&payload).map_err(|_| anyhow::anyhow!("invalid media request"))?;
+    println!("{}", serde_json::to_string(&execute(input).await?)?);
+    Ok(())
+}
+
+async fn execute(input: Input) -> Result<Header> {
     input.validate()?;
     let usb = Usb::local();
     let stream = timeout(Duration::from_secs(8), usb.app_socket(PORT))
         .await
         .context("USB media connection timed out")??;
     let duration = input.request.seconds.unwrap_or(0) + 25;
-    let header = timeout(Duration::from_secs(duration), exchange(stream, &input))
+    timeout(Duration::from_secs(duration), exchange(stream, &input))
         .await
-        .context("media operation timed out")??;
-    println!("{}", serde_json::to_string(&header)?);
+        .context("media operation timed out")?
+}
+
+pub(crate) async fn capture(
+    operation: Operation,
+    camera: Option<String>,
+    seconds: Option<u64>,
+    microphone: bool,
+    output: Option<PathBuf>,
+    code_stdin: bool,
+) -> Result<()> {
+    let recording = matches!(operation, Operation::Audio | Operation::Video);
+    let code = if code_stdin {
+        let mut code = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(std::io::Read::take(std::io::stdin(), 32)),
+            &mut code,
+        )?;
+        code.trim_end().to_owned()
+    } else {
+        rpassword::prompt_password("iPhone Media session code: ")?
+    };
+    let input = Input {
+        request: Request {
+            version: 1,
+            operation,
+            code,
+            camera,
+            seconds: seconds.or(recording.then_some(10)),
+            microphone: microphone.then_some(true),
+        },
+        output,
+    };
+    input.validate()?;
+    let _lease = if operation.output().is_some() {
+        Some(Lease::acquire()?)
+    } else {
+        None
+    };
+    println!("{}", serde_json::to_string_pretty(&execute(input).await?)?);
     Ok(())
 }
 

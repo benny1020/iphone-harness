@@ -4,13 +4,15 @@ Use iPhone Harness with iPhones and accounts you are authorized to operate. The 
 
 ## Device scope
 
-The Rust backend pins the USB attachment and verifies the selected device before operating it. With no exact selector, exactly one USB device must be connected. A persistent session aborts if that attachment changes. The CLI lease coordinates local clients that use the same path.
+The Rust backend pins the USB attachment and verifies the selected device before operating it. With no exact selector, exactly one USB device must be connected. A persistent session aborts if that attachment changes. The Rust CLI and its MCP server share a lease with local clients configured to use the same path.
 
 ## Data and action verification
 
 The CLI uses standard input and output for MCP. Screen captures and locally recognized text can contain personal information. Keep them out of public issues, command transcripts and commits. Complete device and account authentication yourself.
 
 A response can confirm that a launch request was delivered while a system overlay is still on screen. Inspect the result before continuing. Requests with uncertain delivery require rechecking the phone before another attempt.
+
+Touch and keyboard input require the paired CoreDevice display and input services. The Rust runner receives display-session packets over USB during input and discards them in memory. A batch reuses the display session and closes it after its last step. OCR taps use the center of an exact text match on the portrait display. Verify any action that sends, pays, deletes or alters an account before invoking it.
 
 ## Camera and microphone
 

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>HarnessContinuity</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.iphoneharness.continuity</string>
+	<key>CFBundleName</key>
+	<string>iPhone Harness Continuity</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Capture photos or video from your selected iPhone camera.</string>
+	<key>NSCameraUseContinuityCameraDeviceType</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record audio from your selected iPhone microphone.</string>
+</dict>
+</plist>

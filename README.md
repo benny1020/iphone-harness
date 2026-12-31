@@ -7,17 +7,17 @@
   <a href="#start">Start</a> · <a href="#control-loop">Control loop</a> · <a href="#repeatable-flows">Flows</a> · <a href="#implementation">Implementation</a>
 </p>
 
-iPhone Harness includes its own Rust backend and a Python CLI for agents and scripts. Connect a trusted iPhone over USB, inspect its screen, launch an installed app, and verify what appeared. The backend serves MCP over standard input and output and reuses the device connection during a session.
+iPhone Harness is a Rust CLI and local MCP server for a trusted USB iPhone. It can inspect the screen, launch apps, send touch and keyboard input, and execute a validated batch in one connected session.
 
 ## Start
 
-On a Mac, use Python 3.9+, Rust 1.89+ and the Xcode Command Line Tools. Connect an iPhone over USB, approve the computer trust prompt on the device and enable Developer Mode for CoreDevice services. The native path has been tested on an iPhone SE with iOS 27.3.1.
+On a Mac, install Rust 1.89+ and the Xcode Command Line Tools. Connect the iPhone over USB, approve computer trust and enable Developer Mode for CoreDevice services. USB status and screenshot support have been checked on an iPhone SE with iOS 27.3.1.
 
 ```bash
 git clone https://github.com/benny1020/iphone-harness.git
 cd iphone-harness
 cargo build --release --locked --manifest-path backend/Cargo.toml
-export PATH="$PWD/bin:$PATH"
+export PATH="$PWD/backend/target/release:$PATH"
 
 iphone-harness status --json
 iphone-harness tools
@@ -52,7 +52,36 @@ iphone-harness call iphone_launch_app \
   --args '{"app":"com.apple.Preferences","then":"elements"}'
 ```
 
-The backend supports app launch, installed-app inventory, PNG capture, screen text and wait-for-text. The optional [Media companion](companion/README.md) adds still photos, microphone recording and video over USB. Touch gestures, typing, automatic unlock and Wi-Fi are future work.
+**Send input.** First check the services advertised by the selected phone. Touch uses normalized portrait coordinates, with `(0, 0)` at the top left. An OCR tap requires a unique text match unless you supply a match index.
+
+```bash
+iphone-harness call iphone_capabilities --json
+iphone-harness describe iphone_gesture
+iphone-harness call iphone_tap_text --args '{"text":"General","then":"elements"}'
+```
+
+| Control | Available commands |
+| --- | --- |
+| Device and apps | Status, device selection by exact USB ID, app inventory, launch and restart |
+| Screen | PNG screenshot, OCR text, exact text appearance or disappearance |
+| Touch | Tap, repeat tap, text tap, hold, swipe, drag and up to five contacts |
+| Keyboard and buttons | Printable US-layout text, named keys, Home, lock, volume and media keys |
+| Camera and microphone | Photo, audio, video and stop via the USB companion or macOS Continuity |
+
+The input tools require the device to advertise the remote display and HID services. Tool responses identify delivery, and optional screen readback helps verify the effect. The gesture, key and button code is build-tested. Physical input verification is pending.
+
+**Connect an agent.** Configure a local MCP client with the absolute path to the Rust binary and the argument `mcp`. The MCP server and the CLI use the same lease path.
+
+```json
+{
+  "mcpServers": {
+    "iphone-harness": {
+      "command": "/absolute/path/to/iphone-harness/backend/target/release/iphone-harness",
+      "args": ["mcp"]
+    }
+  }
+}
+```
 
 ## Camera and microphone
 
@@ -71,7 +100,7 @@ On macOS 14+, the `--via continuity` option uses Apple's Continuity Camera. Chec
 
 ## Repeatable flows
 
-Run a JSON plan in one connection. Plans can launch apps, wait, and check for an exact text match. The backend validates the steps before execution and stops on failure. Match text to the language on the iPhone.
+Run a JSON plan in one connection. Plans can launch or restart apps, send input, wait and check exact visible text. The backend validates the steps before execution and stops on failure. Match text to the language on the iPhone.
 
 ```bash
 iphone-harness flow examples/open-settings.json --dry-run
@@ -95,7 +124,7 @@ JSONL
 | `media <operation>` | Inspect permissions, capture or stop recording through the iOS companion. |
 | `call <tool> --args <json>` | Send one request. Use `--args -` to read arguments from stdin. |
 | `session` / `flow <file>` | Reuse a connection or execute a prevalidated plan. |
-| `lock <name>` / `unlock <name>` | Coordinate with a direct client using the same lease directory. |
+| `mcp` | Serve the local tool schemas and execute requests under the shared lease. |
 
 <details>
 <summary>Configuration</summary>
@@ -104,7 +133,6 @@ JSONL
 | --- | --- |
 | `IPHONE_HARNESS_DEVICE` | Exact ID of the intended USB device. |
 | `IPHONE_HARNESS_MODEL` | Optional hardware-model check. |
-| `IPHONE_HARNESS_BACKEND` | Backend binary. The CLI finds the release build in the clone or `~/.local/bin/iphone-harness-backend`. |
 | `IPHONE_HARNESS_LOCK` | Shared CLI lease directory. |
 
 </details>
@@ -119,4 +147,4 @@ python3 -m unittest discover -s tests
 python3 scripts/benchmark_session.py --requests 12 --rounds 3
 ```
 
-On the connected test iPhone, the median for 12 status requests was **474 ms** using separate CLI calls and **43 ms** through one session, over three runs. This measures status and launch overhead separately from screenshot and OCR latency.
+The benchmark measures status-call overhead. A persistent session uses one Rust process and one device selection across the requests. Screen captures, OCR, and physical input latency are separate measurements. The Swift companion and Continuity helper use Apple's AVFoundation APIs.

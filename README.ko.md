@@ -7,17 +7,17 @@
   <a href="#시작하기">시작하기</a> · <a href="#화면-제어">화면 제어</a> · <a href="#반복-실행">반복 실행</a> · <a href="#구현">구현</a>
 </p>
 
-iPhone Harness에는 자체 Rust 백엔드와 에이전트·스크립트용 Python CLI가 들어 있습니다. 아이폰을 USB로 연결해 화면을 확인하고 앱을 실행한 뒤 어떤 화면이 떴는지 검사합니다. 백엔드는 표준 입출력 MCP를 제공하고 세션 동안 기기 연결을 재사용합니다.
+iPhone Harness는 신뢰된 USB 아이폰을 제어하는 Rust CLI와 로컬 MCP 서버입니다. 화면 읽기, 앱 실행, 터치와 키보드 입력을 지원하며 한 연결에서 검증된 여러 동작을 실행합니다.
 
 ## 시작하기
 
-Mac에 Python 3.9 이상, Rust 1.89 이상과 Xcode Command Line Tools가 필요합니다. 아이폰을 USB로 연결해 컴퓨터 신뢰를 승인하고, CoreDevice 서비스에 필요한 개발자 모드를 켭니다. 실기기 검증 환경은 iOS 27.3.1이 설치된 iPhone SE입니다.
+Mac에 Rust 1.89 이상과 Xcode Command Line Tools를 설치합니다. 아이폰을 USB로 연결해 컴퓨터 신뢰를 승인하고, CoreDevice 서비스에 필요한 개발자 모드를 켭니다. USB 상태 조회와 화면 캡처는 iOS 27.3.1의 iPhone SE에서 확인했습니다.
 
 ```bash
 git clone https://github.com/benny1020/iphone-harness.git
 cd iphone-harness
 cargo build --release --locked --manifest-path backend/Cargo.toml
-export PATH="$PWD/bin:$PATH"
+export PATH="$PWD/backend/target/release:$PATH"
 
 iphone-harness status --json
 iphone-harness tools
@@ -52,7 +52,25 @@ iphone-harness call iphone_launch_app \
   --args '{"app":"com.apple.Preferences","then":"elements"}'
 ```
 
-기본 백엔드는 앱 실행, 설치 앱 목록, PNG 캡처, 화면 글자 인식과 대기 조건을 지원합니다. [Media 앱](companion/README.md)을 추가하면 USB로 사진, 마이크 녹음과 영상 녹화를 할 수 있습니다. 터치·스와이프·입력·자동 잠금 해제·Wi‑Fi 제어는 후속 구현 범위입니다.
+**입력 보내기.** 먼저 기기가 제공하는 제어 서비스를 조회합니다. 좌표는 세로 화면 왼쪽 위가 `(0, 0)`인 0~1 상대값입니다. 글자로 탭할 때 여러 곳이 일치하면 탭할 순번을 지정합니다.
+
+```bash
+iphone-harness call iphone_capabilities --json
+iphone-harness describe iphone_gesture
+iphone-harness call iphone_tap_text --args '{"text":"일반","then":"elements"}'
+```
+
+| 범위 | 지원 기능 |
+| --- | --- |
+| 기기와 앱 | 상태 확인, USB ID로 대상 고정, 설치 앱 목록, 실행과 재시작 |
+| 화면 | PNG 캡처, 글자 인식, 텍스트 등장·사라짐 확인 |
+| 터치 | 탭, 연속 탭, 글자로 탭, 길게 누르기, 스와이프, 드래그, 최대 다섯 손가락 |
+| 키보드와 버튼 | 미국식 배열 문자, 방향키 등 지정 키, 홈·잠금·볼륨·미디어 버튼 |
+| 카메라와 마이크 | USB 앱 또는 Mac 연속성 기능으로 촬영·녹음·중지 |
+
+입력에는 아이폰의 원격 디스플레이·HID 서비스가 필요합니다. 도구 응답에서 입력 전달 상태를 보고 화면을 다시 읽어 결과를 확인할 수 있습니다. 입력 코드는 빌드 검증을 마쳤으며 실기기 동작은 확인 전입니다.
+
+**에이전트 연결.** MCP 클라이언트에 Rust 실행 파일의 절대 경로와 `mcp` 인자를 설정합니다. MCP와 CLI가 같은 잠금 경로를 씁니다. [설정 예시](README.md#control-loop)
 
 ## 카메라와 마이크
 
@@ -71,7 +89,7 @@ macOS 14 이상에서는 `--via continuity`로 Apple 연속성 카메라를 사�
 
 ## 반복 실행
 
-JSON 계획을 하나의 기기 연결에서 실행합니다. 앱 실행, 대기, 화면의 정확한 텍스트 확인을 순서대로 넣을 수 있습니다. 백엔드는 실행 전 단계의 형식을 검사하고 실패한 단계에서 멈춥니다. 화면 글자 조건은 아이폰의 표시 언어에 맞춥니다.
+JSON 계획을 하나의 기기 연결에서 실행합니다. 앱 실행·재시작, 터치·입력, 대기와 정확한 화면 글자 확인을 순서대로 넣을 수 있습니다. 백엔드는 실행 전 단계의 형식을 검사하고 실패한 단계에서 멈춥니다. 화면 글자 조건은 아이폰의 표시 언어에 맞춥니다.
 
 ```bash
 iphone-harness flow examples/open-settings.json --dry-run
@@ -95,7 +113,7 @@ JSONL
 | `media <동작>` | Media 앱의 권한 확인, 촬영과 녹화 중지 |
 | `call <도구> --args <JSON>` | 요청 한 건 실행. `--args -`로 표준 입력 사용 |
 | `session` / `flow <파일>` | 연결 재사용과 미리 검증한 계획 실행 |
-| `lock <이름>` / `unlock <이름>` | 동일한 로컬 잠금 규약을 쓰는 클라이언트와 조율 |
+| `mcp` | 로컬 에이전트에 도구를 제공하고 같은 기기 잠금 사용 |
 
 <details>
 <summary>환경 변수</summary>
@@ -104,7 +122,6 @@ JSONL
 | --- | --- |
 | `IPHONE_HARNESS_DEVICE` | 대상 USB 기기의 정확한 ID |
 | `IPHONE_HARNESS_MODEL` | 선택적으로 검사할 모델 식별자 |
-| `IPHONE_HARNESS_BACKEND` | 백엔드 바이너리. 저장소의 릴리스 빌드나 `~/.local/bin/iphone-harness-backend`를 기본으로 사용 |
 | `IPHONE_HARNESS_LOCK` | CLI 공용 잠금 경로 |
 
 </details>
@@ -119,4 +136,4 @@ python3 -m unittest discover -s tests
 python3 scripts/benchmark_session.py --requests 12 --rounds 3
 ```
 
-연결된 아이폰에서 상태 요청 12건을 세 번 실행했습니다. 중앙값은 개별 호출 **474ms**, 유지 세션 **43ms**였습니다. 화면 캡처와 글자 인식 시간은 이 수치와 별개입니다.
+벤치마크는 상태 호출 비용을 측정합니다. 유지 세션은 여러 요청에서 Rust 프로세스와 대상 기기를 재사용합니다. 화면 캡처·글자 인식·터치 반응 시간은 별도 측정 대상입니다. iOS 앱과 macOS 연속성 도우미는 Swift로 AVFoundation을 호출합니다.

@@ -20,12 +20,16 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILT_BACKEND = ROOT / "backend/target/release/iphone-harness-backend"
+NATIVE_CLI = BUILT_BACKEND.with_name("iphone-harness")
 DEFAULT_BACKEND = BUILT_BACKEND if BUILT_BACKEND.is_file() else Path.home() / ".local/bin/iphone-harness-backend"
 BACKEND = Path(os.environ.get("IPHONE_HARNESS_BACKEND", DEFAULT_BACKEND)).expanduser()
 LOCK = Path(os.environ.get("IPHONE_HARNESS_LOCK", Path.home() / ".local/share/iphone-harness/phone.lock")).expanduser()
 OWNER = LOCK / "owner"
 PASSIVE_TOOLS = {"iphone_status", "iphone_list_devices"}
-FLOW_TOOLS = {"iphone_launch_app", "iphone_wait_for", "wait"}
+FLOW_TOOLS = {
+    "iphone_launch_app", "iphone_tap", "iphone_tap_text", "iphone_gesture", "iphone_press_button",
+    "iphone_press_key", "iphone_type_text", "iphone_wait_for", "wait",
+}
 
 
 class ConnectorError(Exception):
@@ -325,7 +329,18 @@ def run_media(options):
     if options.output:
         verify_output(options.output)
     if options.via == "continuity":
-        return run_continuity_media(options, is_capture)
+        if not NATIVE_CLI.is_file():
+            raise ConnectorError("Build the Rust iPhone Harness CLI before using Continuity Camera.")
+        command = [str(NATIVE_CLI), "media", options.operation, "--via", "continuity"]
+        for key in ("camera", "seconds", "output"):
+            value = getattr(options, key)
+            if value is not None:
+                command.extend((f"--{key}", str(value)))
+        if options.microphone:
+            command.append("--microphone")
+        if options.code_stdin:
+            command.append("--code-stdin")
+        os.execv(NATIVE_CLI, command)
     if not options.code_stdin and not sys.stdin.isatty():
         raise ConnectorError("Open a terminal to enter the session code, or provide it privately with --code-stdin.")
     code = sys.stdin.readline(32).strip() if options.code_stdin else getpass.getpass("iPhone Media session code: ").strip()
@@ -348,40 +363,6 @@ def run_media(options):
         print(f"Saved: {options.output}")
     else:
         emit_json(json.loads(result.stdout))
-    return 0
-
-
-def run_continuity_media(options, is_capture):
-    if options.code_stdin:
-        raise ConnectorError("Continuity uses macOS media authorization.")
-    payload = {
-        "operation": options.operation,
-        "output": str(options.output) if options.output else None,
-        "camera": options.camera,
-        "seconds": options.seconds or 10,
-        "microphone": options.microphone,
-        "stop_socket": str(LOCK / "media-stop"),
-    }
-    helper = ROOT / "scripts/continuity.py"
-    with lease() if is_capture else nullcontext():
-        with subprocess.Popen([sys.executable, helper], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True) as process:
-            try:
-                output, error = process.communicate(json.dumps(payload), timeout=payload["seconds"] + 90)
-            finally:
-                if process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
-    if process.returncode:
-        raise ConnectorError(error.strip() or "Continuity operation failed.")
-    if options.output:
-        print(f"Saved: {options.output}")
-    else:
-        emit_json(json.loads(output))
     return 0
 
 

@@ -1,5 +1,7 @@
 use crate::{
     device::{ConnectionSession, DeviceInfo, Usb},
+    input::{self, Button, Finger, Key, Point},
+    lease::Lease,
     vision,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -28,6 +30,7 @@ enum Readback {
 enum Action {
     IphoneListDevices,
     IphoneStatus,
+    IphoneCapabilities,
     IphoneListApps {
         #[serde(default)]
         include_system: bool,
@@ -42,12 +45,52 @@ enum Action {
     IphoneLaunchApp {
         app: String,
         #[serde(default)]
+        restart: bool,
+        #[serde(default)]
+        then: Readback,
+    },
+    IphoneTap {
+        x: f64,
+        y: f64,
+        #[serde(default = "tap_count")]
+        count: u8,
+        #[serde(default)]
+        then: Readback,
+    },
+    IphoneTapText {
+        text: String,
+        index: Option<usize>,
+        #[serde(default)]
+        then: Readback,
+    },
+    IphoneGesture {
+        fingers: Vec<Finger>,
+        #[serde(default = "gesture_duration")]
+        duration_ms: u64,
+        #[serde(default)]
+        then: Readback,
+    },
+    IphonePressButton {
+        button: Button,
+        #[serde(default)]
+        then: Readback,
+    },
+    IphonePressKey {
+        key: Key,
+        #[serde(default)]
+        then: Readback,
+    },
+    IphoneTypeText {
+        text: String,
+        #[serde(default)]
         then: Readback,
     },
     IphoneWaitFor {
         text: String,
         #[serde(default = "wait_limit")]
         timeout: f64,
+        #[serde(default)]
+        disappeared: bool,
     },
     Wait {
         seconds: f64,
@@ -64,6 +107,12 @@ fn element_limit() -> usize {
 }
 fn wait_limit() -> f64 {
     5.0
+}
+fn tap_count() -> u8 {
+    1
+}
+fn gesture_duration() -> u64 {
+    350
 }
 
 impl Action {
@@ -83,13 +132,39 @@ impl Action {
                     "expected an app bundle identifier"
                 );
             }
-            Self::IphoneWaitFor { text, timeout } => {
-                ensure!(!text.trim().is_empty(), "expected visible text");
+            Self::IphoneWaitFor { text, timeout, .. } => {
+                validate_query(text)?;
                 ensure!(
                     (0.0..=20.0).contains(timeout),
                     "timeout must be 0 to 20 seconds"
                 );
             }
+            Self::IphoneTap { x, y, count, .. } => {
+                Point { x: *x, y: *y }.validate()?;
+                ensure!((1..=10).contains(count), "tap count must be 1 to 10");
+            }
+            Self::IphoneTapText { text, index, .. } => {
+                validate_query(text)?;
+                ensure!(
+                    index.is_none_or(|index| index < 150),
+                    "text index must be 0 to 149"
+                );
+            }
+            Self::IphoneGesture {
+                fingers,
+                duration_ms,
+                ..
+            } => {
+                ensure!((1..=5).contains(&fingers.len()), "use one to five fingers");
+                ensure!(
+                    (50..=3000).contains(duration_ms),
+                    "gesture duration must be 50 to 3000 ms"
+                );
+                for finger in fingers {
+                    finger.validate()?;
+                }
+            }
+            Self::IphoneTypeText { text, .. } => input::validate_text(text)?,
             Self::Wait { seconds } => {
                 ensure!((0.0..=5.0).contains(seconds), "seconds must be 0 to 5")
             }
@@ -103,6 +178,24 @@ impl Action {
                         matches!(
                             step,
                             Self::IphoneLaunchApp {
+                                then: Readback::None,
+                                ..
+                            } | Self::IphoneTap {
+                                then: Readback::None,
+                                ..
+                            } | Self::IphoneTapText {
+                                then: Readback::None,
+                                ..
+                            } | Self::IphoneGesture {
+                                then: Readback::None,
+                                ..
+                            } | Self::IphonePressButton {
+                                then: Readback::None,
+                                ..
+                            } | Self::IphonePressKey {
+                                then: Readback::None,
+                                ..
+                            } | Self::IphoneTypeText {
                                 then: Readback::None,
                                 ..
                             } | Self::IphoneWaitFor { .. }
@@ -122,11 +215,25 @@ impl Action {
 
     fn can_change_screen(&self) -> bool {
         match self {
-            Self::IphoneLaunchApp { .. } => true,
+            Self::IphoneLaunchApp { .. }
+            | Self::IphoneTap { .. }
+            | Self::IphoneTapText { .. }
+            | Self::IphoneGesture { .. }
+            | Self::IphonePressButton { .. }
+            | Self::IphonePressKey { .. }
+            | Self::IphoneTypeText { .. } => true,
             Self::IphoneBatch { steps, .. } => steps.iter().any(Self::can_change_screen),
             _ => false,
         }
     }
+}
+
+fn validate_query(text: &str) -> Result<()> {
+    ensure!(
+        !text.trim().is_empty() && text.len() <= 1024,
+        "use visible text of up to 1024 bytes"
+    );
+    Ok(())
 }
 
 pub struct Engine {
@@ -186,6 +293,31 @@ impl Engine {
         vision::recognize(&image)
     }
 
+    async fn tap_text_point(&mut self, target: &str, index: Option<usize>) -> Result<Point> {
+        let image = self.connection().await?.screenshot().await?;
+        let (width, height) = png_size(&image)?;
+        ensure!(height >= width, "text taps require the portrait display");
+        let query = target.to_lowercase();
+        let regions = vision::recognize(&image)?;
+        let matches: Vec<_> = regions
+            .iter()
+            .filter(|region| region.confidence >= 0.65 && region.text.to_lowercase() == query)
+            .collect();
+        ensure!(
+            index.is_some() || matches.len() <= 1,
+            "more than one text region matched; use an index"
+        );
+        let region = matches
+            .get(index.unwrap_or_default())
+            .context("no matching visible text region")?;
+        let point = Point {
+            x: region.x,
+            y: region.y,
+        };
+        point.validate()?;
+        Ok(point)
+    }
+
     async fn observe(&mut self, filter: &str, limit: usize) -> Result<Value> {
         let filter = filter.to_lowercase();
         let regions: Vec<_> = self
@@ -208,13 +340,25 @@ impl Engine {
 
     async fn screenshot(&mut self) -> Result<Value> {
         let image = self.connection().await?.screenshot().await?;
-        ensure!(
-            image.starts_with(b"\x89PNG\r\n\x1a\n") && image.len() <= 16 * 1024 * 1024,
-            "the device did not return a supported PNG image"
-        );
+        let (width, height) = png_size(&image)?;
         Ok(json!({
             "content": [{"type": "image", "data": STANDARD.encode(image), "mimeType": "image/png"}],
+            "structuredContent": {"width": width, "height": height, "coordinate_origin": "top_left"},
         }))
+    }
+
+    async fn input_result(&mut self, then: Readback) -> Value {
+        if !matches!(then, Readback::None) {
+            sleep(Duration::from_millis(220)).await;
+        }
+        self.add_readback(
+            structured(
+                "Input sent to the selected iPhone.",
+                json!({"delivery":"sent"}),
+            ),
+            then,
+        )
+        .await
     }
 
     async fn add_readback(&mut self, mut response: Value, then: Readback) -> Value {
@@ -266,6 +410,13 @@ impl Engine {
                     status,
                 ))
             }
+            Action::IphoneCapabilities => {
+                let services = self.connection().await?.capabilities();
+                Ok(structured(
+                    "CoreDevice capabilities advertised over USB.",
+                    services,
+                ))
+            }
             Action::IphoneListApps { include_system } => {
                 let apps = self
                     .connection()
@@ -279,14 +430,17 @@ impl Engine {
                     .filter(|a| include_system || a.is_removable)
                     .map(|a| format!("{} ({})", a.name, a.bundle_identifier))
                     .collect::<Vec<_>>();
-                Ok(message(&listed.join("\n")))
+                let inventory = apps.iter().filter(|app| include_system || app.is_removable).map(|app| {
+                    json!({"name": app.name, "bundle_id": app.bundle_identifier, "version": app.version})
+                }).collect::<Vec<_>>();
+                Ok(structured(&listed.join("\n"), json!({"apps": inventory})))
             }
             Action::IphoneScreenshot => self.screenshot().await,
             Action::IphoneListElements { filter, limit } => self.observe(&filter, limit).await,
-            Action::IphoneLaunchApp { app, then } => {
+            Action::IphoneLaunchApp { app, restart, then } => {
                 let service = self.connection().await?.apps().await?;
                 service
-                    .launch_application(&app, &[], false, false, None, None, None)
+                    .launch_application(&app, &[], restart, false, None, None, None)
                     .await?;
                 let result = structured(
                     &format!("Launch accepted: {app}"),
@@ -294,19 +448,76 @@ impl Engine {
                 );
                 Ok(self.add_readback(result, then).await)
             }
+            Action::IphoneTap { x, y, count, then } => {
+                let client = self.connection().await?.pointer().await?;
+                let point = Point { x, y };
+                for index in 0..count {
+                    if index > 0 {
+                        sleep(Duration::from_millis(60)).await;
+                    }
+                    input::tap(client, point).await?;
+                }
+                Ok(self.input_result(then).await)
+            }
+            Action::IphoneTapText { text, index, then } => {
+                self.connection().await?.pointer().await?;
+                let point = self.tap_text_point(&text, index).await?;
+                let client = self.connection().await?.pointer().await?;
+                input::tap(client, point).await?;
+                Ok(self.input_result(then).await)
+            }
+            Action::IphoneGesture {
+                fingers,
+                duration_ms,
+                then,
+            } => {
+                let client = self.connection().await?.pointer().await?;
+                input::touch(client, &fingers, duration_ms).await?;
+                Ok(self.input_result(then).await)
+            }
+            Action::IphonePressButton { button, then } => {
+                input::button(self.connection().await?.keys().await?, button).await?;
+                Ok(self.input_result(then).await)
+            }
+            Action::IphonePressKey { key, then } => {
+                input::key(self.connection().await?.keys().await?, key).await?;
+                Ok(self.input_result(then).await)
+            }
+            Action::IphoneTypeText { text, then } => {
+                input::type_text(self.connection().await?.keys().await?, &text).await?;
+                Ok(self.input_result(then).await)
+            }
             Action::IphoneWaitFor {
                 text: target,
                 timeout: seconds,
+                disappeared,
             } => {
                 let deadline = Instant::now() + Duration::from_secs_f64(seconds);
                 let query = target.to_lowercase();
+                let mut previous_image = Vec::new();
+                let mut found = false;
                 loop {
-                    let regions = self.text_regions().await?;
-                    if regions.iter().any(|r| r.text.to_lowercase() == query) {
-                        return Ok(message("Expected screen text appeared."));
+                    let image = self.connection().await?.screenshot().await?;
+                    png_size(&image)?;
+                    if image != previous_image {
+                        found = vision::recognize(&image)?
+                            .iter()
+                            .any(|r| r.text.to_lowercase() == query);
+                        previous_image = image;
                     }
-                    ensure!(Instant::now() < deadline, "expected text did not appear");
-                    sleep(Duration::from_millis(250)).await;
+                    if found != disappeared {
+                        return Ok(message(if disappeared {
+                            "Screen text is absent."
+                        } else {
+                            "Expected screen text appeared."
+                        }));
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    ensure!(
+                        !remaining.is_zero(),
+                        "the expected screen text state was not observed"
+                    );
+                    sleep(remaining.min(Duration::from_millis(250))).await;
                 }
             }
             Action::Wait { seconds } => {
@@ -321,14 +532,17 @@ impl Engine {
         if let Action::IphoneBatch { steps, then } = action {
             let mut completed = Vec::with_capacity(steps.len());
             for (index, step) in steps.into_iter().enumerate() {
+                let mutating = step.can_change_screen();
                 match self.perform_one(step).await {
                     Ok(result) => completed.push(result),
                     Err(error) => {
-                        return Ok(json!({
+                        let failure = json!({
                             "isError": true,
                             "content": [text(&format!("Stopped at step {}: {error}", index + 1))],
-                            "structuredContent": {"completed_steps": completed.len()},
-                        }));
+                            "structuredContent": {"completed_steps": completed.len(), "failed_step": index + 1,
+                                                  "failed_step_delivery": if mutating { "unknown" } else { "not_sent" }},
+                        });
+                        return Ok(self.add_readback(failure, then).await);
                     }
                 }
             }
@@ -336,10 +550,30 @@ impl Engine {
                 &format!("Completed {} steps.", completed.len()),
                 json!({"steps": completed}),
             );
+            if !matches!(then, Readback::None) {
+                sleep(Duration::from_millis(220)).await;
+            }
             return Ok(self.add_readback(result, then).await);
         }
         self.perform_one(action).await
     }
+}
+
+fn png_size(image: &[u8]) -> Result<(u32, u32)> {
+    ensure!(
+        image.len() >= 24
+            && image.len() <= 16 * 1024 * 1024
+            && image.starts_with(b"\x89PNG\r\n\x1a\n")
+            && &image[12..16] == b"IHDR",
+        "the device did not return a supported PNG image"
+    );
+    let width = u32::from_be_bytes(image[16..20].try_into()?);
+    let height = u32::from_be_bytes(image[20..24].try_into()?);
+    ensure!(
+        (1..=8192).contains(&width) && (1..=8192).contains(&height),
+        "unsupported PNG dimensions"
+    );
+    Ok((width, height))
 }
 
 fn text(value: &str) -> Value {
@@ -358,7 +592,11 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     }})
 }
 
-fn tool_list() -> Value {
+pub fn tool_list() -> Value {
+    let coordinate = json!({"type":"number","minimum":0,"maximum":1});
+    let point = json!({"type":"object","additionalProperties":false,
+                       "properties":{"x":coordinate,"y":coordinate},"required":["x","y"]});
+    let readback = json!({"enum":["none","elements","screenshot"]});
     let mut tools = vec![
         tool(
             "iphone_list_devices",
@@ -369,6 +607,12 @@ fn tool_list() -> Value {
         tool(
             "iphone_status",
             "Check the selected USB device.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "iphone_capabilities",
+            "Check which control services the selected USB device advertises.",
             json!({}),
             &[],
         ),
@@ -388,18 +632,51 @@ fn tool_list() -> Value {
             "iphone_launch_app",
             "Launch an installed app by bundle identifier.",
             json!({
-                "app": {"type":"string"}, "then":{"enum":["none","elements","screenshot"]}
+                "app": {"type":"string"}, "restart":{"type":"boolean","description":"Close the running app before relaunching."},
+                "then":{"enum":["none","elements","screenshot"]}
             }),
             &["app"],
         ),
         tool(
             "iphone_batch",
-            "Run validated app launches, waits and text checks in one USB session.",
+            "Run validated controls, app launches, waits and text checks in one USB session.",
             json!({
                 "steps":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object"}},
                 "then":{"enum":["none","elements","screenshot"]}
             }),
             &["steps"],
+        ),
+        tool(
+            "iphone_tap",
+            "Tap relative portrait coordinates with an optional repeat count.",
+            json!({"x":coordinate,"y":coordinate,"count":{"type":"integer","minimum":1,"maximum":10},"then":readback}),
+            &["x", "y"],
+        ),
+        tool(
+            "iphone_gesture",
+            "Hold, drag, swipe or pinch with one to five contacts in portrait coordinates.",
+            json!({"fingers":{"type":"array","minItems":1,"maxItems":5,"items":{
+                 "type":"object","additionalProperties":false,"required":["from","to"],"properties":{"from":point,"to":point}}},
+                 "duration_ms":{"type":"integer","minimum":50,"maximum":3000},"then":readback}),
+            &["fingers"],
+        ),
+        tool(
+            "iphone_press_button",
+            "Press Home, lock, volume or media buttons.",
+            json!({"button":{"enum":["home","lock","volume_up","volume_down","play_pause","next_track","previous_track"]},"then":readback}),
+            &["button"],
+        ),
+        tool(
+            "iphone_press_key",
+            "Press a named key. Enter may submit the active field.",
+            json!({"key":{"enum":["enter","escape","backspace","delete","tab","space","left","right","up","down"]},"then":readback}),
+            &["key"],
+        ),
+        tool(
+            "iphone_type_text",
+            "Type printable US keyboard characters into the focused field.",
+            json!({"text":{"type":"string","minLength":1,"maxLength":500,"pattern":"^[ -~]+$"},"then":readback}),
+            &["text"],
         ),
     ];
     if cfg!(target_os = "macos") {
@@ -416,42 +693,68 @@ fn tool_list() -> Value {
                 "iphone_wait_for",
                 "Wait for an exact screen-text match using Apple Vision OCR.",
                 json!({
-                    "text":{"type":"string"},"timeout":{"type":"number","minimum":0,"maximum":20}
+                    "text":{"type":"string"},"timeout":{"type":"number","minimum":0,"maximum":20},
+                    "disappeared":{"type":"boolean"}
                 }),
                 &["text"],
             ),
+            tool("iphone_tap_text", "Tap an exact visible OCR match on the portrait screen. Ambiguous matches require an index.",
+                 json!({"text":{"type":"string","minLength":1,"maxLength":1024},"index":{"type":"integer","minimum":0,"maximum":149},"then":readback}), &["text"]),
         ]);
     }
     json!({"tools": tools})
 }
 
-async fn call(engine: &mut Engine, request: &Value) -> Value {
-    let build_action = || -> Result<Action> {
-        let name = request["name"].as_str().context("expected a tool name")?;
-        ensure!(name != "wait", "wait is only available inside a batch");
-        let args = request
-            .get("arguments")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let mut args = args
-            .as_object()
-            .cloned()
-            .context("expected a JSON object for arguments")?;
-        ensure!(
-            !args.contains_key("tool"),
-            "tool must be supplied as the request name"
-        );
-        args.insert("tool".into(), json!(name));
-        let action: Action = serde_json::from_value(Value::Object(args))?;
-        action.validate()?;
-        Ok(action)
-    };
-    let action = match build_action() {
+fn parse_action(request: &Value) -> Result<Action> {
+    let name = request["name"].as_str().context("expected a tool name")?;
+    ensure!(name != "wait", "wait is only available inside a batch");
+    let args = request
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let mut args = args
+        .as_object()
+        .cloned()
+        .context("expected a JSON object for arguments")?;
+    ensure!(
+        !args.contains_key("tool"),
+        "tool must be supplied as the request name"
+    );
+    args.insert("tool".into(), json!(name));
+    let action: Action = serde_json::from_value(Value::Object(args))?;
+    action.validate()?;
+    Ok(action)
+}
+
+pub fn validate(request: &Value) -> Result<()> {
+    parse_action(request).map(|_| ())
+}
+
+pub fn needs_lease(request: &Value) -> bool {
+    !matches!(
+        request["name"].as_str(),
+        Some("iphone_list_devices" | "iphone_status")
+    )
+}
+
+pub async fn call(engine: &mut Engine, request: &Value, managed: bool) -> Value {
+    let action = match parse_action(request) {
         Ok(action) => action,
         Err(error) => {
             return json!({"isError":true,"content":[text(&error.to_string())],
             "structuredContent":{"delivery":"not_sent"}});
         }
+    };
+    let _lease = if managed && needs_lease(request) {
+        match Lease::acquire() {
+            Ok(lease) => Some(lease),
+            Err(error) => {
+                return json!({"isError":true,"content":[text(&error.to_string())],
+                                       "structuredContent":{"delivery":"not_sent"}});
+            }
+        }
+    } else {
+        None
     };
     let delivery = if action.can_change_screen() {
         "unknown"
@@ -459,6 +762,13 @@ async fn call(engine: &mut Engine, request: &Value) -> Value {
         "not_sent"
     };
     let result = timeout(Duration::from_secs(45), engine.perform(action)).await;
+    if let Some(connection) = &mut engine.connection
+        && let Err(error) = connection.stop_input().await
+    {
+        engine.connection = None;
+        return json!({"isError":true,"content":[text(&format!("Could not finish the remote input session: {error}"))],
+                          "structuredContent":{"delivery":"unknown"}});
+    }
     let error = match result {
         Ok(Ok(value)) => return value,
         Ok(Err(error)) => error.to_string(),
@@ -468,7 +778,7 @@ async fn call(engine: &mut Engine, request: &Value) -> Value {
     json!({"isError":true,"content":[text(&error)],"structuredContent":{"delivery":delivery}})
 }
 
-pub async fn serve(mut engine: Engine) -> Result<()> {
+pub async fn serve(mut engine: Engine, managed: bool) -> Result<()> {
     let mut stdin = BufReader::new(tokio::io::stdin());
     let mut stdout = tokio::io::stdout();
     let mut line = Vec::new();
@@ -497,7 +807,9 @@ pub async fn serve(mut engine: Engine) -> Result<()> {
             }
             Some("ping") => json!({"result":{}}),
             Some("tools/list") => json!({"result":tool_list()}),
-            Some("tools/call") => json!({"result":call(&mut engine, &request["params"]).await}),
+            Some("tools/call") => {
+                json!({"result":call(&mut engine, &request["params"], managed).await})
+            }
             _ => json!({"error":{"code":-32601,"message":"Method not found"}}),
         };
         let mut response = response.as_object().cloned().unwrap();

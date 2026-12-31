@@ -8,7 +8,7 @@ import subprocess
 import time
 
 
-CLI = Path(__file__).resolve().parents[1] / "bin" / "iphone-harness"
+CLI = Path(__file__).resolve().parents[1] / "backend/target/release/iphone-harness"
 
 
 def invoke(*args, requests=None):
