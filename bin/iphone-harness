@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import time
+from urllib.parse import urlencode
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -246,13 +247,64 @@ def guarded_call(client, name, arguments):
     return client.call(name, arguments)
 
 
-def call_tool(options, name, arguments):
+def execute_tool(options, name, arguments):
     if not isinstance(arguments, dict):
         raise ConnectorError("--args는 JSON 객체여야 합니다.")
     if options.output:
         verify_output(options.output)
     with (nullcontext() if name in PASSIVE_TOOLS else lease()), mcp_session(options.developer, options.timeout) as client:
-        return print_call(guarded_call(client, name, arguments), options)
+        return guarded_call(client, name, arguments)
+
+
+def call_tool(options, name, arguments):
+    return print_call(execute_tool(options, name, arguments), options)
+
+
+def compile_flow(recipe, bundle_id, query, inspect):
+    takes_query = recipe.get("query", False)
+    if takes_query and (not query or not query.strip()):
+        raise ConnectorError("검색어를 --query로 입력해 주세요.")
+    if not takes_query and query is not None:
+        raise ConnectorError("이 경로는 검색어를 받지 않습니다.")
+    if "url" in recipe:
+        url = recipe["url"]
+        if takes_query:
+            url += "?" + urlencode({recipe["query_parameter"]: query.strip()})
+        steps = [{"tool": "iphone_open_url", "url": url}]
+    else:
+        steps = [{"tool": "iphone_launch_app", "app": bundle_id}]
+    for action in recipe["steps"]:
+        step = dict(action)
+        if step.get("text") == "$query":
+            step["text"] = query
+        steps.append(step)
+    return {"steps": steps, "stop_on_app_change": True, "then": "elements" if inspect else "none"}
+
+
+def run_flow(options):
+    recipes = json.loads((ROOT / "flows.json").read_text())
+    if options.command == "flows":
+        if options.json:
+            emit_json(recipes)
+        else:
+            for name, recipe in recipes.items():
+                needs_query = " --query <검색어>" if recipe.get("query") else ""
+                print(f"{name}{needs_query}  {recipe['description']}")
+        return 0
+    recipe = recipes.get(options.name)
+    if not recipe:
+        raise ConnectorError("저장된 경로가 아닙니다. iphone-harness flows에서 확인하세요.")
+    apps = json.loads((ROOT / "apps.json").read_text())
+    bundle_id = apps[recipe["app"]]["bundle_id"] if "app" in recipe else None
+    arguments = compile_flow(recipe, bundle_id, options.query, options.inspect)
+    start = time.monotonic()
+    result = execute_tool(options, "iphone_batch", arguments)
+    elapsed = round((time.monotonic() - start) * 1000)
+    if options.json:
+        result["harness"] = {"flow": options.name, "elapsed_ms": elapsed}
+    elif not result.get("isError"):
+        print(f"{options.name} · {elapsed} ms")
+    return print_call(result, options)
 
 
 def run_sequence(options):
@@ -305,6 +357,14 @@ def parser():
     describe = commands.add_parser("describe", help="기능 설명과 입력 JSON 스키마")
     call = commands.add_parser("call", help="MCP 기능 한 개 호출")
     run = commands.add_parser("session", help="JSONL 요청을 같은 MCP 연결에서 순서대로 실행")
+    commands.add_parser("flows", help="미리 확인한 앱 작업 경로 목록").add_argument("--json", action="store_true")
+    flow = commands.add_parser("flow", help="미리 확인한 경로를 한 배치로 실행")
+    flow.add_argument("name")
+    flow.add_argument("--query")
+    flow.add_argument("--inspect", action="store_true", help="경로 끝에서 전체 화면 요소도 읽음")
+    flow.add_argument("--json", action="store_true")
+    flow.set_defaults(output=None, developer=False)
+    flow.add_argument("--timeout", type=positive_seconds, default=120)
     apps = commands.add_parser("apps", help="쇼핑, 검색, 영화·교통용 앱 카탈로그")
     apps.add_argument("--json", action="store_true")
     store = commands.add_parser("store", help="앱 카탈로그에 있는 App Store 페이지 열기")
@@ -353,6 +413,8 @@ def run(options):
         return call_tool(options, options.tool, arguments)
     if options.command == "session":
         return run_sequence(options)
+    if options.command in {"flows", "flow"}:
+        return run_flow(options)
     if options.command in {"apps", "store", "launch"}:
         catalog = json.loads((ROOT / "apps.json").read_text())
         if options.command == "apps":

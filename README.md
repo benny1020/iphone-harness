@@ -20,6 +20,14 @@ bin/iphone-harness launch cgv
 
 ## 반복·연속 작업
 
+자주 쓰는 경로는 `iphone-harness flows`에서 찾고 `iphone-harness flow <이름>`으로 실행합니다. 지원 경로의 URL, 버튼과 결과 조건은 `flows.json`에 미리 정의합니다. 한 번의 배치에서 앱을 열고 예상 결과 요소를 확인하며, `--inspect`를 붙이면 최종 화면 요소도 돌려줍니다. 앱이 바뀌거나 시스템 안내창이 가로막으면 남은 단계가 중단됩니다.
+
+```bash
+iphone-harness flow cgv-web-showtimes --json
+```
+
+위 경로는 CGV의 [공식 극장별 예매 페이지](https://cgv.co.kr/cnm/movieBook/cinema)를 바로 열며, 결과 확인 조건은 `극장별 예매`입니다.
+
 ```bash
 bin/iphone-harness session <<'JSONL'
 {"id":"state","tool":"iphone_status"}

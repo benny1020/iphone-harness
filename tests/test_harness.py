@@ -32,6 +32,30 @@ class Client:
 
 
 class HarnessTests(unittest.TestCase):
+    def test_flow_binds_search_text_and_avoids_full_screen_result_by_default(self):
+        recipe = {"query": True, "steps": [
+            {"tool": "iphone_type_text", "text": "$query", "submit": True},
+            {"tool": "iphone_wait_for", "text": "검색 결과", "match": "exact"},
+        ]}
+        text = '생수 "2L" & 냉수'
+        plan = harness.compile_flow(recipe, "example.search", text, inspect=False)
+        self.assertEqual(plan["steps"][0], {"tool": "iphone_launch_app", "app": "example.search"})
+        self.assertEqual(plan["steps"][1]["text"], text)
+        self.assertEqual(recipe["steps"][0]["text"], "$query")
+        self.assertTrue(plan["stop_on_app_change"])
+        self.assertEqual(plan["then"], "none")
+        with self.assertRaises(harness.ConnectorError):
+            harness.compile_flow(recipe, "example.search", " ", inspect=True)
+
+    def test_cgv_showtimes_opens_official_page_and_waits_for_expected_result(self):
+        recipes = json.loads((harness.ROOT / "flows.json").read_text())
+        plan = harness.compile_flow(recipes["cgv-web-showtimes"], None, None, inspect=False)
+        self.assertEqual(plan["steps"][0], {
+            "tool": "iphone_open_url", "url": "https://cgv.co.kr/cnm/movieBook/cinema",
+        })
+        self.assertEqual(plan["steps"][-1]["tool"], "iphone_wait_for")
+        self.assertTrue(plan["stop_on_app_change"])
+
     def test_guard_refuses_ambiguous_connection(self):
         client = Client(SE3.replace("1 connected", "2 connected"))
         with self.assertRaises(harness.ConnectorError):
