@@ -52,7 +52,20 @@ iphone-harness call iphone_launch_app \
   --args '{"app":"com.apple.Preferences","then":"elements"}'
 ```
 
-The implemented controls cover app launch, installed-app inventory, PNG capture, screen text and wait-for-text. Touch gestures, typing, automatic unlock and Wi-Fi are future work.
+The backend supports app launch, installed-app inventory, PNG capture, screen text and wait-for-text. The optional [Media companion](companion/README.md) adds still photos, microphone recording and video over USB. Touch gestures, typing, automatic unlock and Wi-Fi are future work.
+
+## Camera and microphone
+
+Install the [Media companion](companion/README.md) on the iPhone with Xcode. Open it, grant the required iOS permissions, and enable USB control. Enter its session code in the local terminal when prompted.
+
+```bash
+iphone-harness media status
+iphone-harness media photo --camera back --output photo.jpg
+iphone-harness media audio --seconds 10 --output recording.m4a
+iphone-harness media video --camera front --microphone --seconds 10 --output clip.mov
+```
+
+Run `iphone-harness media stop` in another terminal to finish a recording early. The original command saves the resulting file. Video records silently by default. The companion shows when it is capturing and stops capture when USB control is disabled or the app leaves the foreground.
 
 ## Repeatable flows
 
@@ -77,6 +90,7 @@ JSONL
 | `status --json` / `doctor` | Check the selected device and shared lease. |
 | `tools` / `describe <tool>` | Inspect the backend's advertised capabilities and JSON schema. |
 | `observe --filter <text> --limit <n>` | Read a bounded set of visible text. |
+| `media <operation>` | Inspect permissions, capture or stop recording through the iOS companion. |
 | `call <tool> --args <json>` | Send one request. Use `--args -` to read arguments from stdin. |
 | `session` / `flow <file>` | Reuse a connection or execute a prevalidated plan. |
 | `lock <name>` / `unlock <name>` | Coordinate with a direct client using the same lease directory. |

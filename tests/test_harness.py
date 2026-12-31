@@ -1,10 +1,11 @@
 from argparse import Namespace
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import importlib.machinery
 import importlib.util
 import io
 import json
 from pathlib import Path
+from subprocess import CompletedProcess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -125,3 +126,19 @@ class HarnessTests(unittest.TestCase):
                 with self.assertRaises(harness.ConnectorError):
                     harness.run(Namespace(command="unlock", name="external-client"))
                 self.assertTrue(lock.exists())
+
+    def test_media_code_only_goes_to_backend_stdin(self):
+        code = "12345678"
+        options = Namespace(operation="video", camera="front", seconds=3, microphone=True,
+                            output=Path("capture.mov"), code_stdin=True)
+        response = CompletedProcess([], 0, '{"ok":true,"bytes":3}', "")
+        stdout = io.StringIO()
+        with patch.object(harness, "verify_output"), patch.object(harness, "lease", nullcontext), \
+                patch.object(harness.subprocess, "run", return_value=response) as run, \
+                patch("sys.stdin", io.StringIO(code + "\n")), patch("sys.stdout", stdout):
+            self.assertEqual(harness.run_media(options), 0)
+        self.assertEqual(run.call_args.args[0], [harness.BACKEND, "media"])
+        payload = json.loads(run.call_args.kwargs["input"])
+        self.assertEqual(payload["request"]["code"], code)
+        self.assertTrue(payload["request"]["microphone"])
+        self.assertNotIn(code, stdout.getvalue())

@@ -12,6 +12,12 @@ The CLI uses standard input and output for MCP. Screen captures and locally reco
 
 A response can confirm that a launch request was delivered while a system overlay is still on screen. Inspect the result before continuing. Requests with uncertain delivery require rechecking the phone before another attempt.
 
+## Camera and microphone
+
+The optional Media companion listens on the iPhone loopback interface. The host uses the trusted USB connection to reach it. The user grants iOS camera or microphone permission, starts a foreground USB session and enters its temporary code locally. The code goes to the backend over stdin. Keep it out of chats, command arguments and logs.
+
+The app shows the capture in progress. Disabling USB control, leaving the foreground or losing the capture connection ends the session or active capture. Files are transferred directly to the host and saved privately using a new output path. The phone removes its temporary recording after transfer or cancellation.
+
 ## Repository audit
 
 ```bash

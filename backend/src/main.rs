@@ -1,5 +1,6 @@
 mod device;
 mod mcp;
+mod media;
 mod vision;
 
 use anyhow::{Context, Result, bail};
@@ -15,6 +16,7 @@ async fn main() -> Result<()> {
     let mut engine = mcp::Engine::new();
     match command.as_deref() {
         Some("mcp") => mcp::serve(engine).await,
+        Some("media") => media::run().await,
         Some("status") => {
             let result = tokio::time::timeout(Duration::from_secs(8), engine.status()).await;
             match result {
@@ -31,8 +33,7 @@ async fn main() -> Result<()> {
             println!("iphone-harness-backend {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        _ => {
-            Err(anyhow::anyhow!("use mcp, status or --version")).context("invalid backend command")
-        }
+        _ => Err(anyhow::anyhow!("use mcp, media, status or --version"))
+            .context("invalid backend command"),
     }
 }

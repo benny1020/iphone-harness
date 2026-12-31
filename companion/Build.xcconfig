@@ -1,0 +1,14 @@
+PRODUCT_NAME = HarnessMedia
+PRODUCT_BUNDLE_IDENTIFIER = dev.iphoneharness.media
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+SWIFT_VERSION = 5.0
+TARGETED_DEVICE_FAMILY = 1,2
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+CODE_SIGN_STYLE = Automatic
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_KEY_CFBundleDisplayName = iPhone Harness Media
+INFOPLIST_KEY_NSCameraUsageDescription = Take photos and record video when you enable USB control.
+INFOPLIST_KEY_NSMicrophoneUsageDescription = Record audio for a capture you allow over USB.
+INFOPLIST_KEY_UILaunchScreen_Generation = YES

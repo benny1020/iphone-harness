@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use idevice::core_device::{AppServiceClient, ImageFormat, ScreenCaptureServiceClient};
 use idevice::core_device_proxy::CoreDeviceProxy;
 use idevice::lockdown::LockdownClient;
-use idevice::provider::RsdProvider;
+use idevice::provider::{IdeviceProvider, RsdProvider};
 use idevice::rsd::RsdHandshake;
 use idevice::tcp::handle::AdapterHandle;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice};
@@ -76,6 +76,24 @@ impl Usb {
                 .context("missing OS version")?
                 .to_owned(),
         })
+    }
+
+    pub async fn app_socket(&self, port: u16) -> Result<IdeviceSocket> {
+        let devices = self.devices().await?;
+        let selected = self.select(&devices)?;
+        if let Ok(model) = std::env::var("IPHONE_HARNESS_MODEL") {
+            if !model.is_empty() && self.info(selected).await?.model != model {
+                bail!("selected device model does not match");
+            }
+        }
+        let provider = selected.to_provider(self.address.clone(), "iPhone Harness Media");
+        let handle = provider
+            .connect(port)
+            .await
+            .context("open the Media companion on the trusted USB iPhone")?;
+        handle
+            .get_socket()
+            .context("media companion socket is closed")
     }
 
     pub async fn connect(&self, device: &UsbmuxdDevice) -> Result<ConnectionSession> {

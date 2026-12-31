@@ -52,7 +52,20 @@ iphone-harness call iphone_launch_app \
   --args '{"app":"com.apple.Preferences","then":"elements"}'
 ```
 
-현재 지원 기능은 앱 실행, 설치 앱 목록, PNG 캡처, 화면 글자 인식과 대기 조건입니다. 터치·스와이프·입력·자동 잠금 해제·Wi‑Fi 제어는 후속 구현 범위입니다.
+기본 백엔드는 앱 실행, 설치 앱 목록, PNG 캡처, 화면 글자 인식과 대기 조건을 지원합니다. [Media 앱](companion/README.md)을 추가하면 USB로 사진, 마이크 녹음과 영상 녹화를 할 수 있습니다. 터치·스와이프·입력·자동 잠금 해제·Wi‑Fi 제어는 후속 구현 범위입니다.
+
+## 카메라와 마이크
+
+Xcode에서 [Media 앱](companion/README.md)을 아이폰에 설치합니다. 앱을 열어 필요한 iOS 권한을 허용하고 USB 제어를 켭니다. Mac 터미널에서 요청할 때 아이폰 화면에 표시된 세션 코드를 입력합니다.
+
+```bash
+iphone-harness media status
+iphone-harness media photo --camera back --output photo.jpg
+iphone-harness media audio --seconds 10 --output recording.m4a
+iphone-harness media video --camera front --microphone --seconds 10 --output clip.mov
+```
+
+다른 터미널에서 `iphone-harness media stop`을 실행하면 녹화를 일찍 끝내고, 처음 명령이 파일을 저장합니다. 영상은 기본적으로 무음입니다. 촬영 상태는 아이폰 화면에 표시되며, USB 제어를 끄거나 앱을 벗어나면 촬영이 중단됩니다.
 
 ## 반복 실행
 
@@ -77,6 +90,7 @@ JSONL
 | `status --json` / `doctor` | 선택된 기기와 로컬 잠금 상태 확인 |
 | `tools` / `describe <도구>` | 지원 도구와 JSON 입력 형식 확인 |
 | `observe --filter <글자> --limit <개수>` | 필터에 맞는 화면 글자 확인 |
+| `media <동작>` | Media 앱의 권한 확인, 촬영과 녹화 중지 |
 | `call <도구> --args <JSON>` | 요청 한 건 실행. `--args -`로 표준 입력 사용 |
 | `session` / `flow <파일>` | 연결 재사용과 미리 검증한 계획 실행 |
 | `lock <이름>` / `unlock <이름>` | 동일한 로컬 잠금 규약을 쓰는 클라이언트와 조율 |

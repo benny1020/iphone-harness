@@ -1,0 +1,33 @@
+name: iPhone companion
+
+on:
+  push:
+    paths:
+      - companion/**
+      - .github/workflows/companion.yml
+  pull_request:
+    paths:
+      - companion/**
+      - .github/workflows/companion.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build unsigned iOS app
+        run: >
+          xcodebuild -project companion/HarnessMedia.xcodeproj
+          -scheme HarnessMedia -sdk iphonesimulator
+          -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath "$RUNNER_TEMP/harness-media"
+          CODE_SIGNING_ALLOWED=NO build
+      - name: Check privacy usage strings
+        run: |
+          plist="$RUNNER_TEMP/harness-media/Build/Products/Debug-iphonesimulator/HarnessMedia.app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$plist"
+          /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$plist"

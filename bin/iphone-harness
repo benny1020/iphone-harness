@@ -2,6 +2,7 @@
 """Local iPhone connector. The installed MCP server owns the device and tool schemas."""
 
 import argparse
+import getpass
 import base64
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime
@@ -311,6 +312,43 @@ def run_sequence(options):
     return 0
 
 
+def run_media(options):
+    is_capture = options.operation in {"photo", "audio", "video"}
+    if is_capture != (options.output is not None):
+        raise ConnectorError("Supply --output for photo, audio or video.")
+    if options.seconds is not None and (options.operation not in {"audio", "video"} or not 1 <= options.seconds <= 120):
+        raise ConnectorError("--seconds is available for audio or video and must be 1 to 120.")
+    if options.camera and options.operation not in {"photo", "video"}:
+        raise ConnectorError("--camera is available for photo or video.")
+    if options.microphone and options.operation != "video":
+        raise ConnectorError("--microphone is available for video.")
+    if options.output:
+        verify_output(options.output)
+    if not options.code_stdin and not sys.stdin.isatty():
+        raise ConnectorError("Open a terminal to enter the session code, or provide it privately with --code-stdin.")
+    code = sys.stdin.readline(32).strip() if options.code_stdin else getpass.getpass("iPhone Media session code: ").strip()
+    if not re.fullmatch(r"[0-9]{8}", code):
+        raise ConnectorError("Enter the eight-digit code displayed in the Media companion.")
+    request = {"version": 1, "operation": options.operation, "code": code}
+    if options.operation in {"photo", "video"}:
+        request["camera"] = options.camera or "back"
+    if options.operation in {"audio", "video"}:
+        request["seconds"] = options.seconds or 10
+    if options.operation == "video":
+        request["microphone"] = options.microphone
+    payload = {"request": request, "output": str(options.output) if options.output else None}
+    with lease() if is_capture else nullcontext():
+        result = subprocess.run([BACKEND, "media"], input=json.dumps(payload), text=True,
+                                capture_output=True, timeout=request.get("seconds", 0) + 40)
+    if result.returncode:
+        raise ConnectorError(result.stderr.strip() or "Media operation failed.")
+    if options.output:
+        print(f"Saved: {options.output}")
+    else:
+        emit_json(json.loads(result.stdout))
+    return 0
+
+
 def parser():
     cli = argparse.ArgumentParser(description="Local iPhone control harness")
     commands = cli.add_subparsers(dest="command", required=True)
@@ -325,6 +363,13 @@ def parser():
     observe = commands.add_parser("observe", help="Read visible screen text with local OCR")
     run = commands.add_parser("session", help="Stream JSON Lines requests over one MCP connection")
     flow = commands.add_parser("flow", help="Run user-supplied steps in one guarded batch")
+    media = commands.add_parser("media", help="Control the paired camera and microphone companion")
+    media.add_argument("operation", choices=("status", "photo", "audio", "video", "stop"))
+    media.add_argument("--camera", choices=("front", "back"), help="Camera for a photo or video")
+    media.add_argument("--seconds", type=int, help="Audio or video duration, from 1 to 120 seconds")
+    media.add_argument("--microphone", action="store_true", help="Include microphone audio in a video")
+    media.add_argument("--output", type=Path, help="New local .jpg, .m4a or .mov file")
+    media.add_argument("--code-stdin", action="store_true", help="Read the session code from stdin rather than a terminal prompt")
     for command in (tools, describe, call, observe, run, flow):
         command.add_argument("--timeout", type=positive_seconds, default=120, help="Timeout per MCP request in seconds")
         command.set_defaults(output=None)
@@ -343,6 +388,8 @@ def parser():
 
 
 def run(options):
+    if options.command == "media":
+        return run_media(options)
     if options.command in {"status", "doctor"}:
         target = backend_status()
         held = LOCK.exists()

@@ -12,7 +12,7 @@ UPSTREAM_PATH = "upstream/iphone-control"
 # Path, mode and blob IDs from the official v0.6.1 tree, commit 92671deaefee.
 UPSTREAM_MANIFEST = "0ec23890e521570babbf60fc9051b37eb8bc246e996863c27dec07b7d58eec36"
 PRIVATE_ENDINGS = {".vault", ".age", ".keychain", ".keychain-db", ".pem", ".key", ".p12",
-                   ".mobileprovision", ".ipa", ".log", ".jpg", ".jpeg", ".png", ".heic", ".mov"}
+                   ".mobileprovision", ".ipa", ".log", ".jpg", ".jpeg", ".png", ".heic", ".mov", ".m4a"}
 RULES = {
     "private-key": rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----",
     "access-token": rb"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{30,}|AKIA[A-Z0-9]{16})",
