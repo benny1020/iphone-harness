@@ -1,78 +1,152 @@
-# iPhone Harness
+<h1 align="center">iPhone Harness</h1>
 
-Codex와 Claude Code가 전용 아이폰에서 앱을 조작하는 로컬 CLI입니다. 화면과 입력은 이미 설치된 [iphone-control](https://github.com/Derrors/iphone-control) 데몬에 맡기고, CLI가 기능 조회·기기 확인·협업 잠금·연속 호출을 관리합니다. Python 3.9 이상에서 추가 패키지 없이 실행합니다.
+<p align="center"><strong>A local iPhone connector for agents.</strong></p>
 
-## 빠른 시작
+<p align="center">
+  Run a prepared workflow, check the result, and hand sign-in back to the person holding the phone.
+</p>
+
+<p align="center">
+  <b>English</b> · <a href="README.ko.md">한국어</a><br />
+  <a href="#quick-start">Quick start</a> · <a href="#how-it-works">How it works</a> · <a href="#command-reference">Commands</a> · <a href="#sign-in-handoff">Sign-in</a>
+</p>
+
+## Quick start
+
+Use a Mac with Python 3.9 or later and an iPhone paired with a running [iphone-control daemon](https://github.com/Derrors/iphone-control#quick-start). Follow the upstream setup to pair the phone and start the service.
 
 ```bash
-bin/iphone-harness status
-bin/iphone-harness tools
-bin/iphone-harness tools --developer --json
-bin/iphone-harness describe iphone_tap_element
-bin/iphone-harness call iphone_list_elements --args '{"limit":25}' --json
-bin/iphone-harness call iphone_screenshot --output /tmp/iphone-screen.jpg
-bin/iphone-harness apps
-bin/iphone-harness store cgv
-bin/iphone-harness launch cgv
+git clone https://github.com/benny1020/iphone-harness.git
+cd iphone-harness
+./bin/iphone-harness status
+./bin/iphone-harness flows
 ```
 
-`store`는 목록에 있는 공식 App Store 페이지를 열고, `launch`는 설치된 앱을 번들 ID로 엽니다. 설치 버튼과 완료 상태는 App Store 화면에서 확인합니다. 앱이나 MCP 버전이 바뀌면 `tools`와 `describe`의 현재 스키마를 기준으로 합니다.
+The default target is iPhone SE (3rd generation), model `iPhone14,6`. For another model, find its identifier with `iphone-control devices` and set `IPHONE_HARNESS_MODEL`. Run `./bin/iphone-harness doctor` to diagnose a connection issue.
 
-## 반복·연속 작업
-
-자주 쓰는 경로는 `iphone-harness flows`에서 찾고 `iphone-harness flow <이름>`으로 실행합니다. 지원 경로의 URL, 버튼과 결과 조건은 `flows.json`에 미리 정의합니다. 한 번의 배치에서 앱을 열고 예상 결과 요소를 확인하며, `--inspect`를 붙이면 최종 화면 요소도 돌려줍니다. 앱이 바뀌거나 시스템 안내창이 가로막으면 남은 단계가 중단됩니다.
+Try the bundled CGV workflow. It opens the official cinema listings and waits for the `극장별 예매` heading, which confirms that the expected page loaded.
 
 ```bash
-iphone-harness flow cgv-web-showtimes --json
+./bin/iphone-harness flow cgv-web-showtimes --json
 ```
 
-위 경로는 CGV의 [공식 극장별 예매 페이지](https://cgv.co.kr/cnm/movieBook/cinema)를 바로 열며, 결과 확인 조건은 `극장별 예매`입니다.
+## How it works
+
+```mermaid
+flowchart LR
+    A[Codex / Claude Code] --> B[iPhone Harness CLI]
+    C[App catalog and workflows] --> B
+    B --> D[Device check and shared lease]
+    D --> E[iphone-control MCP and daemon]
+    E --> F[Paired iPhone]
+```
+
+The Python CLI discovers tools from the installed MCP backend and checks that the configured iPhone is the sole connected device selected for control before screen access or actions. A shared lease coordinates agents that use the same lock. The upstream Rust daemon handles screen reads, input and app launches. The optional local compatibility patch lives in [patches/](patches).
+
+| Feature | How to use it |
+| --- | --- |
+| **Prepared workflows** | `flows` lists the shipped routes. `flow <name>` batches the steps and checks the expected result. Use `--inspect` when you need the final screen elements. |
+| **Live tool discovery** | `tools` lists available actions. `describe <tool>` reads the schema from the running backend before you call it. |
+| **Persistent sessions** | `session` sends JSON Lines requests through one MCP connection. It stops at the first error and releases any lease it acquired. |
+| **App catalog** | `launch <alias>` opens an installed app by bundle ID. `store <alias>` opens its App Store page for installation. |
+| **Sign-in handoff** | `vault begin <alias>` opens the app and pauses cooperative screen access while the user signs in. |
+
+In three runs on a connected iPhone SE, 12 read-only status requests took a median of **554 ms** as separate CLI calls and **128 ms** through one persistent session. This measures status requests and connection setup. Screen and app timings depend on the task.
+
+## App catalog
+
+| Aliases | Example agent task |
+| --- | --- |
+| `cgv`, `megabox`, `lotte-cinema` | Compare screenings and prepare a booking. |
+| `t-membership` | Check participating cinemas and member offers. |
+| `coupang` | Compare products, prices and delivery options. |
+| `naver`, `naver-map` | Look up places, opening hours or directions. |
+
+These aliases are defined in [apps.json](apps.json). Prepared workflows are defined in [flows.json](flows.json). The bundled workflow is `cgv-web-showtimes`. Other app tasks use the phone's current screen.
+
+## Command reference
+
+These examples assume you have added `bin/` to your PATH for the current shell.
 
 ```bash
-bin/iphone-harness session <<'JSONL'
+export PATH="$PWD/bin:$PATH"
+iphone-harness tools
+iphone-harness describe iphone_tap_element
+iphone-harness call iphone_list_elements --args '{"limit":25}' --json
+```
+
+Choose `session` when several requests belong together. Each response includes the request ID, result and elapsed time.
+
+```bash
+iphone-harness session <<'JSONL'
 {"id":"state","tool":"iphone_status"}
 {"id":"screen","tool":"iphone_list_elements","arguments":{"limit":25}}
-{"id":"capture","tool":"iphone_screenshot","output":"/tmp/iphone-capture.jpg"}
 JSONL
 ```
 
-`session`은 JSONL 요청을 같은 MCP 연결에서 순서대로 실행합니다. 응답마다 `id`, `result`, `elapsed_ms`가 나옵니다. 오류가 발생하면 다음 요청을 실행하지 않고 연결과 잠금을 정리합니다. 개별 `call`은 도구 전체 목록을 다시 받지 않습니다. 화면이 예측 가능한 연속 입력은 MCP의 `iphone_batch`, 화면을 보고 다음 행동을 결정해야 하는 작업은 유지되는 `session`이나 직접 MCP를 사용합니다. 조작 직후 읽기는 `then`으로 한 번에 요청할 수 있습니다.
+| Command | Use |
+| --- | --- |
+| `status` / `doctor` | Check the device and lease, or run the backend diagnostics. |
+| `tools --developer` | Include the backend's opt-in developer tools. |
+| `apps --json` | Read the app catalog from a script. |
+| `lock <name>` / `unlock <name>` | Hold the shared lease when using the backend through direct MCP. |
+| `vault list` / `vault status` | View service aliases or check whether a sign-in handoff is active. |
 
-맥미니에서 연결된 SE3에 `iphone_status` 12건을 보내는 실험을 3회 반복했습니다. 전체 소요 시간 중앙값은 기존 개별 CLI 0.493초, 새 개별 CLI 0.490초, 새 유지 세션 0.088초였습니다.
+<details>
+<summary>Configuration</summary>
 
-기기 조작 전 대상 모델이 한 대만 제어 중인지 검사합니다. `session`은 첫 조작에서 잡은 잠금을 표준 입력 종료까지 유지합니다. 이웃에 기존 `iphone-control` 작업 폴더가 있으면 코레일 감시와 같은 잠금을 씁니다. 직접 MCP를 쓸 때는 `iphone-harness lock codex` 또는 `iphone-harness lock claude`로 잡고, 끝나면 `unlock`을 호출합니다. `sent` 또는 `unknown`으로 끝난 조작은 화면을 확인한 뒤 재시도합니다.
+| Variable | Purpose |
+| --- | --- |
+| `IPHONE_HARNESS_MODEL` | Expected device model identifier. |
+| `IPHONE_HARNESS_BACKEND` | Path to the upstream binary. Defaults to `~/.local/bin/iphone-control`. |
+| `IPHONE_HARNESS_SOCKET` | Daemon socket. Defaults to `~/.local/share/iphone-control/ctl.sock`. |
+| `IPHONE_HARNESS_LOCK` | Shared lease path. Point cooperating clients for the same device at the same path. |
 
-## 서비스별 계정 금고
+</details>
 
-별도 Rust 앱이 서비스별 아이디와 비밀번호를 이 Mac의 암호화 파일에 저장합니다. 처음 열면 마스터 암호문을 만들고 서비스 별칭으로 계정을 등록합니다.
+## Sign-in handoff
+
+The standalone Rust vault keeps account credentials in an encrypted local file. Build it on the Mac with Rust 1.89 or later and the Xcode Command Line Tools, then open it to set a master passphrase and add an entry.
 
 ```bash
 cargo install --path vault --locked
 iphone-harness-vault
 ```
 
-에이전트는 `iphone-harness vault list`에서 서비스 별칭을 찾고 `iphone-harness vault begin naver`로 해당 앱을 엽니다. 이 명령은 로그인 인계 동안 하네스의 화면 조회와 조작을 잠급니다. 사용자가 금고 창에서 계정을 확인해 아이폰에서 직접 로그인합니다. 이후 로그인 화면을 닫고 `iphone-harness vault finish`에서 Mac 사용자 인증을 완료하면 작업을 재개할 수 있습니다. `vault status`로 인계 상태를 확인합니다.
+1. The agent runs `iphone-harness vault begin naver`, using the service alias from the catalog.
+2. You read the account details in the vault window and sign in on the iPhone.
+3. Close the sign-in screen and complete Mac authentication with `iphone-harness vault finish` to resume control.
 
-금고 데이터 위치와 공개 전 검사는 [보안 문서](SECURITY.md)를 참고하세요.
+The lease is enforced by cooperating clients. Authorization, storage and trust boundaries are documented in [SECURITY.md](SECURITY.md).
 
-## 앱에서 맡길 수 있는 일
+## Use with Codex or Claude Code
 
-| 앱 | 수행 범위 |
+Install the command and link the [agent skill](skills/iphone-harness/SKILL.md) from the root of the clone. Keep `~/.local/bin` on your PATH.
+
+```bash
+mkdir -p ~/.local/bin ~/.codex/skills ~/.claude/skills
+ln -s "$PWD/bin/iphone-harness" ~/.local/bin/iphone-harness
+ln -s "$PWD/skills/iphone-harness" ~/.codex/skills/iphone-harness
+ln -s "$PWD/skills/iphone-harness" ~/.claude/skills/iphone-harness
+```
+
+Try asking your agent to compare movie showtimes and stop before booking. The skill describes when to use a prepared route, check the screen, hand over sign-in or ask for confirmation.
+
+## Development
+
+| Path | Contents |
 | --- | --- |
-| CGV | 날짜·극장별 상영시간, 잔여석, 가격 비교와 예매 화면 준비 |
-| 메가박스·롯데시네마 | 상영관과 잔여석 비교, 예매 화면 준비 |
-| T 멤버십 | 영화 및 제휴처 멤버십 할인 확인 |
-| 쿠팡 | 상품·옵션·단가·도착일 비교와 사용자가 요청한 장바구니 준비 |
-| 네이버 | 장소·영업시간·예약 가능 시간 조회 |
-| 네이버 지도 | 장소 위치, 길찾기와 이동 시간 확인 |
-| 코레일+ | 기존 취소표 감시 및 예약 흐름과 공용 잠금 사용 |
+| [bin/iphone-harness](bin/iphone-harness) | Python CLI, device checks, MCP sessions and leases. |
+| [apps.json](apps.json) · [flows.json](flows.json) | App aliases and prepared routes. |
+| [skills/iphone-harness](skills/iphone-harness) | Agent instructions for Codex and Claude Code. |
+| [vault/](vault) · [security/](security) | Local Rust vault, sign-in confirmation and publication audit. |
+| [patches/](patches) | Optional Korean Touch ID and SE3 Home-button patch for upstream v0.6.1. |
 
-결제, 주문 확정, 앱·데이터 삭제, 메시지 전송, 계정·권한 변경은 선택 내용과 결과를 보여준 뒤 별도 확인을 받습니다. 로그인 또는 생체 인증이 뜨면 사용자 인증을 기다립니다. 기기 암호는 데몬 등록 기능을 사용합니다. 이 저장소에는 암호, 세션, 로그, 캡처를 저장할 필요가 없습니다.
+```bash
+python3 -m unittest discover -s tests
+cargo test --locked --manifest-path vault/Cargo.toml
+git config --local core.hooksPath .githooks
+python3 security/audit_public.py --history
+```
 
-## 설정과 검증
-
-- 어디서든 실행하려면 `bin/iphone-harness`의 절대 경로를 `~/.local/bin/iphone-harness`에 연결합니다. 에이전트가 문서를 자동으로 찾게 하려면 `skills/iphone-harness` 폴더를 `~/.codex/skills`와 `~/.claude/skills`에 연결합니다.
-- 기본 대상 모델은 `iPhone14,6`입니다. `IPHONE_HARNESS_MODEL`, `IPHONE_HARNESS_BACKEND`, `IPHONE_HARNESS_SOCKET`, `IPHONE_HARNESS_LOCK`으로 모델과 설치 환경을 지정할 수 있습니다.
-- Codex·Claude Code 공용 [스킬](skills/iphone-harness/SKILL.md)이 기능 조회, 화면 우선 확인, 협업 잠금 사용법을 안내합니다.
-- 한국어 Touch ID의 ‘암호 사용’과 SE3 홈 버튼 순서가 필요한 환경은 [v0.6.1 패치](patches/iphone-control-v0.6.1-se3.patch)를 [업스트림 v0.6.1](https://github.com/Derrors/iphone-control/tree/v0.6.1) 작업 트리에 적용할 수 있습니다. 패치의 원본 코드는 [업스트림 MIT 라이선스](patches/LICENSE.iphone-control)를 따릅니다.
-- `python3 -m unittest discover -s tests`로 기기 검증, 요청 처리, 세션 중단 및 정리를 확인합니다. 설치된 기능은 `tools --developer`에서 조회합니다.
+The device-control backend comes from [Derrors/iphone-control](https://github.com/Derrors/iphone-control). The compatibility patch targets [v0.6.1](https://github.com/Derrors/iphone-control/tree/v0.6.1) and includes the [upstream MIT license](patches/LICENSE.iphone-control).
