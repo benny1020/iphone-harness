@@ -1,3 +1,4 @@
+mod app;
 mod cli;
 #[cfg(target_os = "macos")]
 mod continuity;
@@ -6,6 +7,8 @@ mod input;
 mod lease;
 mod mcp;
 mod media;
+mod raster;
+mod studio;
 mod vision;
 
 use anyhow::{Context, Result, bail};

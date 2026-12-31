@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8f7f4">
+  <title>iPhone Harness Studio</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script src="/studio.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="identity"><span class="mark" aria-hidden="true">⌘</span><strong>iPhone Harness</strong><span class="divider"></span><span>Studio</span></div>
+    <span class="target" id="target" role="status">Connecting</span>
+  </header>
+  <main class="workspace">
+    <section class="display" aria-labelledby="screen-heading">
+      <div class="display-head">
+        <div><h1 id="screen-heading">Screen</h1><p id="screen-status">Waiting for the local session.</p></div>
+        <div class="screen-actions">
+          <button id="pause" class="quiet" type="button" disabled>Pause</button>
+          <button id="save" class="quiet" type="button" disabled>Save PNG</button>
+        </div>
+      </div>
+      <div class="stage">
+        <div class="device" id="device">
+          <div class="viewport" id="viewport">
+            <div class="empty" id="placeholder">Connecting to Studio</div>
+            <img id="screen" alt="Current iPhone screen" draggable="false" hidden>
+            <div class="sample" id="sample" hidden>
+              <div class="sample-top"><span>9:41</span><span aria-label="Battery full">● ● ▰</span></div>
+              <section class="sample-page home" data-page="home">
+                <div class="sample-date">Tuesday, June 16</div>
+                <h2>Good morning</h2>
+                <div class="sample-widget"><span>Cupertino</span><strong>21°</strong><span>Partly cloudy</span></div>
+                <div class="tiles">
+                  <button type="button" data-demo-app="weather"><span aria-hidden="true">☼</span>Weather</button>
+                  <button type="button" data-demo-app="notes"><span aria-hidden="true">≡</span>Notes</button>
+                  <button type="button" data-demo-app="settings"><span aria-hidden="true">⚙</span>Settings</button>
+                  <button type="button" data-demo-app="photos"><span aria-hidden="true">✿</span>Photos</button>
+                </div>
+              </section>
+              <section class="sample-page weather" data-page="weather" hidden>
+                <p>Weather</p><h2>Cupertino</h2><strong>21°</strong><p>Partly cloudy</p>
+                <div class="forecast"><span>Now<br>21°</span><span>12 PM<br>23°</span><span>1 PM<br>24°</span></div>
+              </section>
+              <section class="sample-page notes" data-page="notes" hidden>
+                <p>Notes</p><h2>Field notes</h2><div class="sample-note" id="sample-note"></div>
+              </section>
+              <section class="sample-page settings" data-page="settings" hidden>
+                <h2>Settings</h2><ul><li>General</li><li>Display</li><li>Privacy</li></ul>
+              </section>
+              <section class="sample-page photos" data-page="photos" hidden>
+                <h2>Photos</h2><div class="gallery" aria-label="Sample color studies"><i></i><i></i><i></i><i></i></div>
+              </section>
+              <section class="sample-page locked" data-page="locked" hidden><h2>Locked</h2><p>Press Home to return.</p></section>
+              <div class="sample-footer"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="display-footer"><span id="gesture-help">Tap or drag on the screen.</span><span id="dimensions"></span></div>
+    </section>
+    <aside class="controls" aria-label="iPhone controls">
+      <section class="control-group">
+        <h2>Buttons</h2>
+        <div class="keys">
+          <button type="button" data-button="home"><b aria-hidden="true">⌂</b>Home</button>
+          <button type="button" data-button="lock"><b aria-hidden="true">◫</b>Lock</button>
+          <button type="button" data-button="volume_down"><b aria-hidden="true">−</b>Volume</button>
+          <button type="button" data-button="volume_up"><b aria-hidden="true">+</b>Volume</button>
+        </div>
+      </section>
+      <section class="control-group">
+        <div class="section-head"><h2>Apps</h2><button class="small" id="load-apps" type="button">Refresh list</button></div>
+        <form id="launch">
+          <label for="app">Installed app or bundle ID</label>
+          <div class="input-row"><input id="app" list="apps" maxlength="255" required spellcheck="false" autocomplete="off" placeholder="Choose or enter an app"><datalist id="apps"></datalist><button type="submit" class="primary">Open</button></div>
+        </form>
+      </section>
+      <section class="control-group">
+        <h2>Text and keys</h2>
+        <form id="type">
+          <label for="text">Text for the focused field</label>
+          <div class="input-row"><input id="text" maxlength="500" required autocomplete="off" placeholder="Printable US keyboard text"><button type="submit">Type</button></div>
+        </form>
+        <div class="aux-keys"><button type="button" data-key="backspace">Backspace</button><button type="button" data-key="tab">Tab</button><button type="button" data-key="enter">Return</button></div>
+      </section>
+      <section class="control-group activity-group">
+        <div class="section-head"><h2>Activity</h2><button class="small" id="read" type="button">Read text</button></div>
+        <p id="activity-empty">Actions and screen text appear here.</p>
+        <ol id="activity" aria-live="polite" aria-relevant="additions"></ol>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>

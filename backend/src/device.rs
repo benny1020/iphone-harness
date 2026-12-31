@@ -1,7 +1,7 @@
 use crate::input::InputSession;
 use anyhow::{Context, Result, bail, ensure};
 use idevice::core_device::{
-    AppServiceClient, DisplayServiceClient, ImageFormat, IndigoHidClient,
+    AppServiceClient, DisplayServiceClient, ImageFormat, IndigoHidClient, OrientationServiceClient,
     ScreenCaptureServiceClient, UniversalHidServiceClient,
 };
 use idevice::core_device_proxy::CoreDeviceProxy;
@@ -102,6 +102,35 @@ impl Usb {
             .context("media companion socket is closed")
     }
 
+    pub async fn details(&self, device: &UsbmuxdDevice) -> Result<Value> {
+        let provider = device.to_provider(self.address.clone(), "iPhone Harness");
+        let mut client = LockdownClient::connect(&provider).await?;
+        let pairing = provider
+            .get_pairing_file()
+            .await
+            .context("read the existing USB pairing")?;
+        client
+            .start_session(&pairing)
+            .await
+            .context("open the trusted device session")?;
+        let battery = client
+            .get_value(None, Some("com.apple.mobile.battery"))
+            .await
+            .ok();
+        let capacity = client
+            .get_value(None, Some("com.apple.disk_usage"))
+            .await
+            .ok();
+        let battery = battery.as_ref().and_then(|value| value.as_dictionary());
+        let capacity = capacity.as_ref().and_then(|value| value.as_dictionary());
+        Ok(json!({
+            "battery_percent": battery.and_then(|info| info.get("BatteryCurrentCapacity")).and_then(|value| value.as_unsigned_integer()).filter(|value| *value <= 100),
+            "charging": battery.and_then(|info| info.get("BatteryIsCharging")).and_then(|value| value.as_boolean()),
+            "data_total_bytes": capacity.and_then(|info| info.get("TotalDataCapacity")).and_then(|value| value.as_unsigned_integer()),
+            "data_available_bytes": capacity.and_then(|info| info.get("TotalDataAvailable")).and_then(|value| value.as_unsigned_integer()),
+        }))
+    }
+
     pub async fn connect(&self, device: &UsbmuxdDevice) -> Result<ConnectionSession> {
         let provider = device.to_provider(self.address.clone(), "iPhone Harness");
         let proxy = CoreDeviceProxy::connect(&provider)
@@ -124,6 +153,7 @@ impl Usb {
             discovery,
             capture: None,
             apps: None,
+            orientation: None,
             input: None,
         })
     }
@@ -134,6 +164,7 @@ pub struct ConnectionSession {
     discovery: RsdHandshake,
     capture: Option<ScreenCaptureServiceClient<IdeviceSocket>>,
     apps: Option<AppServiceClient<IdeviceSocket>>,
+    orientation: Option<OrientationServiceClient<IdeviceSocket>>,
     input: Option<InputSession>,
 }
 
@@ -149,7 +180,22 @@ impl ConnectionSession {
             "screen_ocr_available": screenshot && cfg!(target_os = "macos"),
             "touch_services_advertised": display && services.contains_key(UniversalHidServiceClient::rsd_service_name().as_ref()),
             "button_and_keyboard_services_advertised": display && services.contains_key(IndigoHidClient::rsd_service_name().as_ref()),
+            "orientation_service_advertised": services.contains_key(OrientationServiceClient::rsd_service_name().as_ref()),
         })
+    }
+
+    pub async fn orientation(&mut self) -> Result<&mut OrientationServiceClient<IdeviceSocket>> {
+        ensure!(
+            self.capabilities()["orientation_service_advertised"] == true,
+            "the selected iPhone does not advertise remote rotation"
+        );
+        if self.orientation.is_none() {
+            self.orientation = Some(
+                OrientationServiceClient::connect_rsd(&mut self.transport, &mut self.discovery)
+                    .await?,
+            );
+        }
+        Ok(self.orientation.as_mut().unwrap())
     }
 
     pub async fn pointer(&mut self) -> Result<&mut UniversalHidServiceClient<Box<dyn ReadWrite>>> {

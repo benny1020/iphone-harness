@@ -28,7 +28,7 @@ OWNER = LOCK / "owner"
 PASSIVE_TOOLS = {"iphone_status", "iphone_list_devices"}
 FLOW_TOOLS = {
     "iphone_launch_app", "iphone_tap", "iphone_tap_text", "iphone_gesture", "iphone_press_button",
-    "iphone_press_key", "iphone_type_text", "iphone_wait_for", "wait",
+    "iphone_press_key", "iphone_type_text", "iphone_wait_for", "iphone_scroll_to_text", "iphone_rotate", "wait",
 }
 
 

@@ -74,6 +74,31 @@ enum Command {
     Session,
     /// Serve local MCP with the same shared device lease
     Mcp,
+    /// Open a loopback browser console for a USB iPhone
+    Studio {
+        /// Run an interactive example without accessing an iPhone
+        #[arg(long)]
+        demo: bool,
+        /// Local port (0 chooses an available port)
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+    },
+    /// Save a short USB screen recording as a local GIF
+    Record {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value_t = 6, value_parser = clap::value_parser!(u64).range(1..=20))]
+        seconds: u64,
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=5))]
+        fps: u8,
+        #[arg(long, default_value_t = 360, value_parser = clap::value_parser!(u32).range(160..=640))]
+        width: u32,
+    },
+    /// Manage signed apps and open links with Apple's devicectl
+    App {
+        #[command(subcommand)]
+        action: crate::app::AppAction,
+    },
     /// Operate the USB Media companion
     Media {
         #[arg(value_enum)]
@@ -339,6 +364,23 @@ pub async fn run() -> Result<bool> {
         }
         Command::Session => return session(&mut engine).await,
         Command::Mcp => mcp::serve(engine, true).await?,
+        Command::Studio { demo, port } => crate::studio::run(demo, port).await?,
+        Command::Record {
+            output,
+            seconds,
+            fps,
+            width,
+        } => {
+            return interruptible(async {
+                crate::raster::record(&mut engine, &output, seconds, fps, width).await?;
+                println!("Saved {}", output.display());
+                Ok(())
+            })
+            .await;
+        }
+        Command::App { action } => {
+            return interruptible(crate::app::run(&mut engine, action)).await;
+        }
         Command::Media {
             operation,
             via,
@@ -348,9 +390,6 @@ pub async fn run() -> Result<bool> {
             output,
             code_stdin,
         } => {
-            use tokio::signal::unix::{SignalKind, signal};
-            let mut terminate = signal(SignalKind::terminate())?;
-            let mut interrupt = signal(SignalKind::interrupt())?;
             let media = async {
                 match via {
                     MediaRoute::Usb => {
@@ -382,14 +421,21 @@ pub async fn run() -> Result<bool> {
                     }
                 }
             };
-            tokio::select! {
-                result = media => result?,
-                _ = terminate.recv() => return Ok(false),
-                _ = interrupt.recv() => return Ok(false),
-            }
+            return interruptible(media).await;
         }
     }
     Ok(true)
+}
+
+async fn interruptible(command: impl std::future::Future<Output = Result<()>>) -> Result<bool> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    tokio::select! {
+        result = command => result.map(|()| true),
+        _ = terminate.recv() => Ok(false),
+        _ = interrupt.recv() => Ok(false),
+    }
 }
 
 async fn status(engine: &mut Engine, output_json: bool) -> Result<bool> {

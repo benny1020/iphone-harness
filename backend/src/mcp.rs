@@ -2,10 +2,12 @@ use crate::{
     device::{ConnectionSession, DeviceInfo, Usb},
     input::{self, Button, Finger, Key, Point},
     lease::Lease,
+    raster::{self, Region},
     vision,
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use idevice::core_device::RotationDirection;
 use idevice::usbmuxd::UsbmuxdDevice;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,16 +28,34 @@ enum Readback {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Rotation {
+    Left,
+    Right,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Scroll {
+    #[default]
+    Down,
+    Up,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     IphoneListDevices,
     IphoneStatus,
     IphoneCapabilities,
+    IphoneDeviceDetails,
     IphoneListApps {
         #[serde(default)]
         include_system: bool,
     },
-    IphoneScreenshot,
+    IphoneScreenshot {
+        region: Option<Region>,
+    },
     IphoneListElements {
         #[serde(default)]
         filter: String,
@@ -60,6 +80,22 @@ enum Action {
     IphoneTapText {
         text: String,
         index: Option<usize>,
+        #[serde(default)]
+        then: Readback,
+    },
+    IphoneScrollToText {
+        text: String,
+        #[serde(default)]
+        direction: Scroll,
+        #[serde(default = "scroll_limit")]
+        max_swipes: u8,
+        #[serde(default)]
+        tap: bool,
+        #[serde(default)]
+        then: Readback,
+    },
+    IphoneRotate {
+        direction: Rotation,
         #[serde(default)]
         then: Readback,
     },
@@ -114,24 +150,20 @@ fn tap_count() -> u8 {
 fn gesture_duration() -> u64 {
     350
 }
+fn scroll_limit() -> u8 {
+    4
+}
 
 impl Action {
     fn validate(&self) -> Result<()> {
         match self {
+            Self::IphoneScreenshot {
+                region: Some(region),
+            } => region.validate()?,
             Self::IphoneListElements { limit, .. } => {
                 ensure!((1..=150).contains(limit), "limit must be 1 to 150")
             }
-            Self::IphoneLaunchApp { app, .. } => {
-                ensure!(
-                    app.len() <= 255
-                        && app.split('.').count() > 1
-                        && app.split('.').all(|label| !label.is_empty()
-                            && label
-                                .bytes()
-                                .all(|c| c.is_ascii_alphanumeric() || c == b'-')),
-                    "expected an app bundle identifier"
-                );
-            }
+            Self::IphoneLaunchApp { app, .. } => crate::app::validate_bundle(app)?,
             Self::IphoneWaitFor { text, timeout, .. } => {
                 validate_query(text)?;
                 ensure!(
@@ -149,6 +181,12 @@ impl Action {
                     index.is_none_or(|index| index < 150),
                     "text index must be 0 to 149"
                 );
+            }
+            Self::IphoneScrollToText {
+                text, max_swipes, ..
+            } => {
+                validate_query(text)?;
+                ensure!((1..=8).contains(max_swipes), "use 1 to 8 swipes");
             }
             Self::IphoneGesture {
                 fingers,
@@ -189,6 +227,12 @@ impl Action {
                             } | Self::IphoneGesture {
                                 then: Readback::None,
                                 ..
+                            } | Self::IphoneScrollToText {
+                                then: Readback::None,
+                                ..
+                            } | Self::IphoneRotate {
+                                then: Readback::None,
+                                ..
                             } | Self::IphonePressButton {
                                 then: Readback::None,
                                 ..
@@ -218,6 +262,8 @@ impl Action {
             Self::IphoneLaunchApp { .. }
             | Self::IphoneTap { .. }
             | Self::IphoneTapText { .. }
+            | Self::IphoneScrollToText { .. }
+            | Self::IphoneRotate { .. }
             | Self::IphoneGesture { .. }
             | Self::IphonePressButton { .. }
             | Self::IphonePressKey { .. }
@@ -288,6 +334,10 @@ impl Engine {
         )
     }
 
+    pub async fn selected_id(&mut self) -> Result<String> {
+        Ok(self.pin().await?.id.clone())
+    }
+
     async fn text_regions(&mut self) -> Result<Vec<vision::TextRegion>> {
         let image = self.connection().await?.screenshot().await?;
         vision::recognize(&image)
@@ -338,13 +388,39 @@ impl Engine {
         ))
     }
 
-    async fn screenshot(&mut self) -> Result<Value> {
-        let image = self.connection().await?.screenshot().await?;
-        let (width, height) = png_size(&image)?;
+    async fn screenshot(&mut self, region: Option<Region>) -> Result<Value> {
+        let (full, width, height) = self.screen_frame().await?;
+        let (image, x, y, image_width, image_height) = match region {
+            Some(region) => (
+                raster::crop(&full, region)?,
+                region.x,
+                region.y,
+                region.width,
+                region.height,
+            ),
+            None => (full, 0, 0, width, height),
+        };
         Ok(json!({
             "content": [{"type": "image", "data": STANDARD.encode(image), "mimeType": "image/png"}],
-            "structuredContent": {"width": width, "height": height, "coordinate_origin": "top_left"},
+            "structuredContent": {"width": image_width, "height": image_height, "coordinate_origin": "top_left",
+                                  "offset_x":x,"offset_y":y,"screen_width":width,"screen_height":height},
         }))
+    }
+
+    pub async fn screen_frame(&mut self) -> Result<(Vec<u8>, u32, u32)> {
+        let result = timeout(Duration::from_secs(8), async {
+            let image = self.connection().await?.screenshot().await?;
+            let (width, height) = png_size(&image)?;
+            Ok::<_, anyhow::Error>((image, width, height))
+        })
+        .await;
+        match result {
+            Ok(Ok(frame)) => Ok(frame),
+            failure => {
+                self.connection = None;
+                failure.context("USB screen capture timed out")?
+            }
+        }
     }
 
     async fn input_result(&mut self, then: Readback) -> Value {
@@ -361,11 +437,75 @@ impl Engine {
         .await
     }
 
+    async fn scroll_to_text(
+        &mut self,
+        target: &str,
+        direction: Scroll,
+        max_swipes: u8,
+        tap: bool,
+        then: Readback,
+    ) -> Result<Value> {
+        let query = target.to_lowercase();
+        let (start, end) = match direction {
+            Scroll::Down => (0.78, 0.32),
+            Scroll::Up => (0.32, 0.78),
+        };
+        let gesture = Finger {
+            from: Point { x: 0.5, y: start },
+            to: Point { x: 0.5, y: end },
+        };
+        let mut previous = Vec::new();
+        if tap {
+            self.connection().await?.pointer().await?;
+        }
+        for swipes in 0..=max_swipes {
+            let (image, width, height) = self.screen_frame().await?;
+            ensure!(height >= width, "scroll to text requires a portrait screen");
+            ensure!(
+                image != previous,
+                "the screen stopped changing before a text match appeared"
+            );
+            let regions = vision::recognize(&image)?;
+            let matches = regions
+                .iter()
+                .filter(|region| region.confidence >= 0.65 && region.text.to_lowercase() == query)
+                .collect::<Vec<_>>();
+            if let Some(region) = matches.first() {
+                if tap {
+                    ensure!(
+                        matches.len() == 1,
+                        "more than one visible text match; use a targeted tap instead"
+                    );
+                    let point = Point {
+                        x: region.x,
+                        y: region.y,
+                    };
+                    point.validate()?;
+                    input::tap(self.connection().await?.pointer().await?, point).await?;
+                    sleep(Duration::from_millis(220)).await;
+                }
+                let result = structured(
+                    "Expected screen text found.",
+                    json!({"found":true,"tapped":tap,"swipes":swipes,"matches":matches}),
+                );
+                return Ok(self.add_readback(result, then).await);
+            }
+            ensure!(
+                swipes < max_swipes,
+                "the text did not appear within the swipe limit"
+            );
+            previous = image;
+            input::touch(self.connection().await?.pointer().await?, &[gesture], 360).await?;
+            sleep(Duration::from_millis(320)).await;
+        }
+        unreachable!("the final swipe iteration returns a result")
+    }
+
     async fn add_readback(&mut self, mut response: Value, then: Readback) -> Value {
         let capture = match then {
             Readback::None => return response,
             Readback::Elements => self.observe("", 25).await,
-            Readback::Screenshot => self.screenshot().await,
+            Readback::Screenshot => self.screenshot(None).await,
         };
         match capture {
             Ok(mut capture) => {
@@ -417,6 +557,13 @@ impl Engine {
                     services,
                 ))
             }
+            Action::IphoneDeviceDetails => {
+                let mut status = self.status().await?;
+                let device = &self.target.as_ref().unwrap().0;
+                let details = self.usb.details(device).await?;
+                status["details"] = details;
+                Ok(structured("Trusted USB device details.", status))
+            }
             Action::IphoneListApps { include_system } => {
                 let apps = self
                     .connection()
@@ -435,7 +582,7 @@ impl Engine {
                 }).collect::<Vec<_>>();
                 Ok(structured(&listed.join("\n"), json!({"apps": inventory})))
             }
-            Action::IphoneScreenshot => self.screenshot().await,
+            Action::IphoneScreenshot { region } => self.screenshot(region).await,
             Action::IphoneListElements { filter, limit } => self.observe(&filter, limit).await,
             Action::IphoneLaunchApp { app, restart, then } => {
                 let service = self.connection().await?.apps().await?;
@@ -465,6 +612,34 @@ impl Engine {
                 let client = self.connection().await?.pointer().await?;
                 input::tap(client, point).await?;
                 Ok(self.input_result(then).await)
+            }
+            Action::IphoneScrollToText {
+                text,
+                direction,
+                max_swipes,
+                tap,
+                then,
+            } => {
+                self.scroll_to_text(&text, direction, max_swipes, tap, then)
+                    .await
+            }
+            Action::IphoneRotate { direction, then } => {
+                let direction = match direction {
+                    Rotation::Left => RotationDirection::Left,
+                    Rotation::Right => RotationDirection::Right,
+                };
+                let state = self
+                    .connection()
+                    .await?
+                    .orientation()
+                    .await?
+                    .rotate(direction)
+                    .await?;
+                let result = structured(
+                    "Device replied to rotation.",
+                    json!({"delivery":"sent", "orientation": format!("{:?}", state.orientation),"rotation_locked":state.locked}),
+                );
+                Ok(self.add_readback(result, then).await)
             }
             Action::IphoneGesture {
                 fingers,
@@ -617,6 +792,12 @@ pub fn tool_list() -> Value {
             &[],
         ),
         tool(
+            "iphone_device_details",
+            "Read battery and data storage values exposed by the trusted device.",
+            json!({}),
+            &[],
+        ),
+        tool(
             "iphone_list_apps",
             "List installed apps and bundle identifiers.",
             json!({"include_system":{"type":"boolean"}}),
@@ -624,9 +805,17 @@ pub fn tool_list() -> Value {
         ),
         tool(
             "iphone_screenshot",
-            "Capture the primary display as PNG.",
-            json!({}),
+            "Capture the display as PNG with an optional pixel crop.",
+            json!({"region":{"type":"object","additionalProperties":false,"required":["x","y","width","height"],
+                "properties":{"x":{"type":"integer","minimum":0,"maximum":8191},"y":{"type":"integer","minimum":0,"maximum":8191},
+                "width":{"type":"integer","minimum":1,"maximum":8192},"height":{"type":"integer","minimum":1,"maximum":8192}}}}),
             &[],
+        ),
+        tool(
+            "iphone_rotate",
+            "Request a quarter-turn using the phone's remote orientation service.",
+            json!({"direction":{"enum":["left","right"]},"then":readback}),
+            &["direction"],
         ),
         tool(
             "iphone_launch_app",
@@ -700,6 +889,9 @@ pub fn tool_list() -> Value {
             ),
             tool("iphone_tap_text", "Tap an exact visible OCR match on the portrait screen. Ambiguous matches require an index.",
                  json!({"text":{"type":"string","minLength":1,"maxLength":1024},"index":{"type":"integer","minimum":0,"maximum":149},"then":readback}), &["text"]),
+            tool("iphone_scroll_to_text", "Scroll until an exact OCR label is visible. Optionally tap one unique match.",
+                 json!({"text":{"type":"string","minLength":1,"maxLength":1024},"direction":{"enum":["down","up"]},
+                      "max_swipes":{"type":"integer","minimum":1,"maximum":8},"tap":{"type":"boolean"},"then":readback}), &["text"]),
         ]);
     }
     json!({"tools": tools})

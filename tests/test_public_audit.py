@@ -40,3 +40,9 @@ class PublicAuditTests(unittest.TestCase):
         audit_public.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},external")
         findings, _, _ = audit_public.audit([], staged=True)
         self.assertIn(("external", "unreviewed-submodule"), findings)
+
+    def test_reviewed_gif_is_allowed_only_at_its_expected_path(self):
+        demo = (Path(__file__).resolve().parents[1] / "docs/studio-demo.gif").read_bytes()
+        self.assertEqual(list(audit_public.findings("docs/studio-demo.gif", demo)), [])
+        self.assertIn("private-file", audit_public.findings("screen.gif", demo))
+        self.assertIn("unreviewed-binary", audit_public.findings("docs/studio-demo.gif", demo + b"x"))

@@ -11,8 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM_PATH = "upstream/iphone-control"
 # Path, mode and blob IDs from the official v0.6.1 tree, commit 92671deaefee.
 UPSTREAM_MANIFEST = "0ec23890e521570babbf60fc9051b37eb8bc246e996863c27dec07b7d58eec36"
+# Studio demo rendered from the bundled sample phone, with no device connected to the renderer.
+STUDIO_DEMO_SHA256 = "665520ba8ddf4e6b33dfd7a21cfbf4af2641e106b99a3bf219ec4cdbd4024976"
 PRIVATE_ENDINGS = {".vault", ".age", ".keychain", ".keychain-db", ".pem", ".key", ".p12",
-                   ".mobileprovision", ".ipa", ".log", ".jpg", ".jpeg", ".png", ".heic", ".mov", ".m4a"}
+                   ".mobileprovision", ".ipa", ".log", ".jpg", ".jpeg", ".png", ".gif", ".heic", ".mov", ".m4a"}
 RULES = {
     "private-key": rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----",
     "access-token": rb"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{30,}|AKIA[A-Z0-9]{16})",
@@ -30,6 +32,8 @@ def git(*args):
 
 
 def findings(path, data):
+    if path == "docs/studio-demo.gif" and hashlib.sha256(data).hexdigest() == STUDIO_DEMO_SHA256:
+        return
     file = PurePosixPath(path)
     if (file.suffix.lower() in PRIVATE_ENDINGS or file.name.lower().startswith(".env")
             or any(part.lower() in {"secrets", ".phone-lock", ".ssh"} for part in file.parts)):

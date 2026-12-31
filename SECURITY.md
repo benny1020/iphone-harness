@@ -14,6 +14,12 @@ A response can confirm that a launch request was delivered while a system overla
 
 Touch and keyboard input require the paired CoreDevice display and input services. The Rust runner receives display-session packets over USB during input and discards them in memory. A batch reuses the display session and closes it after its last step. OCR taps use the center of an exact text match on the portrait display. Verify any action that sends, pays, deletes or alters an account before invoking it.
 
+## Studio
+
+Studio listens on IPv4 loopback. The terminal prints a session link with a random token in the URL fragment. The browser uses the token for device requests and removes it from the address bar after loading. The server checks the local Host and Origin, limits request bodies, and returns screen data with a no-store policy. Share screenshots or GIFs only after reviewing their contents. The README demo uses sample state generated without a device.
+
+Browser actions use the CLI's shared device lease. Studio exposes a small set of screen, input and launch operations. Signed installation and removal use the explicit `app` CLI commands with Apple's devicectl.
+
 ## Camera and microphone
 
 The optional Media companion listens on the iPhone loopback interface. The host uses the trusted USB connection to reach it. The user grants iOS camera or microphone permission, starts a foreground USB session and enters its temporary code locally. The code goes to the backend over stdin. Keep it out of chats, command arguments and logs.
