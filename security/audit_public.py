@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Audit staged files or committed Git objects without printing matched values."""
 import argparse
+import hashlib
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+UPSTREAM_PATH = "upstream/iphone-control"
+# Path, mode and blob IDs from the official v0.6.1 tree, commit 92671deaefee.
+UPSTREAM_MANIFEST = "0ec23890e521570babbf60fc9051b37eb8bc246e996863c27dec07b7d58eec36"
 PRIVATE_ENDINGS = {".vault", ".age", ".keychain", ".keychain-db", ".pem", ".key", ".p12",
                    ".mobileprovision", ".ipa", ".log", ".jpg", ".jpeg", ".png", ".heic", ".mov"}
 RULES = {
@@ -46,20 +50,50 @@ def entries(raw):
             meta, path = item.split(b"\t", 1)
             columns = meta.split()
             if len(columns) == 3:
-                oid = columns[2] if columns[1] == b"blob" else columns[1]
-                yield path.decode("utf-8", "replace"), oid.decode()
+                mode, kind, oid = columns
+                if kind not in {b"blob", b"commit"}:
+                    oid = kind  # An index entry has the object ID before its stage number.
+                yield path.decode("utf-8", "replace"), mode, oid.decode()
+
+
+def upstream_manifest(entries):
+    digest = hashlib.sha256()
+    for relative, mode, oid in sorted(entries):
+        digest.update(b"\0".join((relative.encode("utf-8"), mode, oid.encode("ascii"))) + b"\0")
+    return digest.hexdigest()
+
+
+def audit_tree(raw):
+    blobs = set()
+    issues = set()
+    upstream = []
+    prefix = f"{UPSTREAM_PATH}/"
+    for path, mode, oid in entries(raw):
+        if mode == b"160000":
+            issues.add((path, "unreviewed-submodule"))
+        elif path.startswith(prefix):
+            upstream.append((path[len(prefix):], mode, oid))
+        else:
+            blobs.add((path, oid))
+
+    # Public upstream assets and test fixtures are approved only as an exact snapshot.
+    if upstream and upstream_manifest(upstream) != UPSTREAM_MANIFEST:
+        issues.add((UPSTREAM_PATH, "unreviewed-upstream-change"))
+    return blobs, issues
 
 
 def audit(refs, staged):
+    found = set()
     if staged:
-        blobs = set(entries(git("ls-files", "--stage", "-z")))
+        blobs, found = audit_tree(git("ls-files", "--stage", "-z"))
         commits = []
     else:
         commits = git("rev-list", *(refs or ["--all"])).decode().splitlines()
         blobs = set()
         for commit in commits:
-            blobs.update(entries(git("ls-tree", "-r", "-z", commit)))
-    found = set()
+            tree_blobs, tree_findings = audit_tree(git("ls-tree", "-r", "-z", commit))
+            blobs.update(tree_blobs)
+            found.update(tree_findings)
     for path, oid in sorted(blobs):
         for rule in findings(path, git("cat-file", "blob", oid)):
             found.add((path, rule))

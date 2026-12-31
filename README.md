@@ -41,7 +41,7 @@ flowchart LR
     E --> F[Paired iPhone]
 ```
 
-The Python CLI discovers tools from the installed MCP backend and checks that the configured iPhone is the sole connected device selected for control before screen access or actions. A shared lease coordinates agents that use the same lock. The upstream Rust daemon handles screen reads, input and app launches. The optional local compatibility patch lives in [patches/](patches).
+The Python CLI discovers tools from the installed MCP backend and checks that the configured iPhone is the sole connected device selected for control before screen access or actions. A shared lease coordinates agents that use the same lock. The upstream Rust daemon handles screen reads, input and app launches. A verbatim copy of the daemon source lives in [upstream/iphone-control](upstream/iphone-control).
 
 | Feature | How to use it |
 | --- | --- |
@@ -132,6 +132,24 @@ ln -s "$PWD/skills/iphone-harness" ~/.claude/skills/iphone-harness
 
 Try asking your agent to compare movie showtimes and stop before booking. The skill describes when to use a prepared route, check the screen, hand over sign-in or ask for confirmation.
 
+## Build the phone backend
+
+A standard clone includes the complete [iphone-control v0.6.1](https://github.com/Derrors/iphone-control/tree/v0.6.1) source and its license notices. Build it from the root of the clone with Rust and the Xcode Command Line Tools.
+
+```bash
+cargo build --release --locked --manifest-path upstream/iphone-control/Cargo.toml -p iphone-control
+export IPHONE_HARNESS_BACKEND="$PWD/upstream/iphone-control/target/release/iphone-control"
+"$IPHONE_HARNESS_BACKEND" --version
+```
+
+Run the built binary through the [upstream setup](https://github.com/Derrors/iphone-control/tree/v0.6.1#quick-start) to configure its daemon. If it uses a custom socket, set `IPHONE_HARNESS_SOCKET` to match.
+
+For the Korean Touch ID and SE3 Home-button fixes, apply the optional compatibility patch locally before building.
+
+```bash
+git apply --directory=upstream/iphone-control patches/iphone-control-v0.6.1-se3.patch
+```
+
 ## Development
 
 | Path | Contents |
@@ -139,6 +157,7 @@ Try asking your agent to compare movie showtimes and stop before booking. The sk
 | [bin/iphone-harness](bin/iphone-harness) | Python CLI, device checks, MCP sessions and leases. |
 | [apps.json](apps.json) · [flows.json](flows.json) | App aliases and prepared routes. |
 | [skills/iphone-harness](skills/iphone-harness) | Agent instructions for Codex and Claude Code. |
+| [upstream/iphone-control](upstream/iphone-control) | Original v0.6.1 device-control source, imported in full. |
 | [vault/](vault) · [security/](security) | Local Rust vault, sign-in confirmation and publication audit. |
 | [patches/](patches) | Optional Korean Touch ID and SE3 Home-button patch for upstream v0.6.1. |
 

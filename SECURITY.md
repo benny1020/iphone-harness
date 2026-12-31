@@ -24,3 +24,7 @@ python3 security/audit_public.py --history
 ```
 
 Git 훅은 스테이징한 파일과 푸시할 이력을 검사합니다. 실제 자격증명, 기기 식별자, 개인 경로, 화면 캡처와 암호화된 금고도 저장소 밖에 둡니다. 훅은 알려진 패턴을 탐지하며, 공개 전에는 전체 이력과 GitHub의 이슈·PR·릴리스 등 별도 공간을 확인해야 합니다. 이미 저장소에 들어간 비밀은 파일을 삭제해도 이력에 남을 수 있습니다. [GitHub의 민감한 데이터 삭제 안내](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository)
+
+포함된 업스트림 소스는 공식 v0.6.1 트리의 파일 경로, 권한 및 Git 객체 해시와 대조합니다. 이 디렉터리에 파일을 추가하거나 내용을 수정하면 공개 검사가 중단됩니다. 업스트림을 갱신할 때는 공식 트리를 확인한 뒤 `security/audit_public.py`의 고정값을 갱신합니다. 호환 수정은 `patches/`에서 관리하며 로컬 빌드에 적용할 수 있습니다.
+
+v0.6.1의 원본 `Cargo.lock`은 `chrono` 유지보수 중단과 `pin-project-lite` 0.2.17 버전 철회 경고를 받았습니다. [RustSec의 chrono 공지](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)

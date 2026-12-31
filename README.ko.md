@@ -41,7 +41,7 @@ flowchart LR
     E --> F[연결된 iPhone]
 ```
 
-Python CLI는 현재 MCP의 도구를 조회합니다. 화면을 읽거나 조작하기 전에 지정한 모델 한 대만 연결되어 제어 대상으로 선택됐는지 확인합니다. 같은 잠금을 쓰는 에이전트끼리는 순서대로 접근합니다. 화면 읽기, 입력, 앱 실행은 업스트림 Rust 데몬이 맡습니다. 환경별 호환 패치는 [patches/](patches)에 있습니다.
+Python CLI는 현재 MCP의 도구를 조회합니다. 화면을 읽거나 조작하기 전에 지정한 모델 한 대만 연결되어 제어 대상으로 선택됐는지 확인합니다. 같은 잠금을 쓰는 에이전트끼리는 순서대로 접근합니다. 화면 읽기, 입력, 앱 실행은 업스트림 Rust 데몬이 맡습니다. 데몬 원본 소스는 [upstream/iphone-control](upstream/iphone-control)에 그대로 포함돼 있습니다.
 
 | 기능 | 사용 방법 |
 | --- | --- |
@@ -132,6 +132,24 @@ ln -s "$PWD/skills/iphone-harness" ~/.claude/skills/iphone-harness
 
 “영화 상영시간을 비교하고 예매 직전까지 준비해줘”처럼 요청해 보세요. 스킬에 준비된 경로를 쓰는 시점, 화면 확인, 로그인 인계와 사용자 승인이 필요한 상황을 정리했습니다.
 
+## 아이폰 제어기 소스 빌드
+
+일반 `git clone`으로 [iphone-control v0.6.1](https://github.com/Derrors/iphone-control/tree/v0.6.1) 원본 소스와 라이선스 파일이 함께 내려옵니다. Rust와 Xcode Command Line Tools를 설치한 Mac에서 저장소 루트 기준으로 빌드합니다.
+
+```bash
+cargo build --release --locked --manifest-path upstream/iphone-control/Cargo.toml -p iphone-control
+export IPHONE_HARNESS_BACKEND="$PWD/upstream/iphone-control/target/release/iphone-control"
+"$IPHONE_HARNESS_BACKEND" --version
+```
+
+[업스트림 초기 설정](https://github.com/Derrors/iphone-control/tree/v0.6.1#quick-start)에 따라 빌드한 실행 파일로 데몬을 설정합니다. 별도 소켓을 쓰는 경우 `IPHONE_HARNESS_SOCKET`을 해당 경로로 지정합니다.
+
+한국어 Touch ID와 SE3 홈 버튼 수정이 필요한 환경에서는 빌드 전에 로컬에서 호환 패치를 적용합니다.
+
+```bash
+git apply --directory=upstream/iphone-control patches/iphone-control-v0.6.1-se3.patch
+```
+
 ## 개발
 
 | 경로 | 구성 |
@@ -139,6 +157,7 @@ ln -s "$PWD/skills/iphone-harness" ~/.claude/skills/iphone-harness
 | [bin/iphone-harness](bin/iphone-harness) | Python CLI, 대상 기기 확인, MCP 세션과 잠금 |
 | [apps.json](apps.json) · [flows.json](flows.json) | 앱 별칭과 준비된 경로 |
 | [skills/iphone-harness](skills/iphone-harness) | Codex와 Claude Code 공용 스킬 |
+| [upstream/iphone-control](upstream/iphone-control) | 그대로 가져온 v0.6.1 기기 제어 소스 |
 | [vault/](vault) · [security/](security) | Rust 금고, 로그인 인계 확인, 공개 검사 |
 | [patches/](patches) | 한국어 Touch ID와 SE3 홈 버튼 동작을 위한 v0.6.1 호환 패치 |
 
