@@ -9,7 +9,6 @@ __pycache__/
 *.png
 *.ipa
 *.app/
-/vault/target/
 *.vault
 *.age
 *.keychain

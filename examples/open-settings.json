@@ -1,0 +1,5 @@
+{
+  "steps": [
+    {"tool": "iphone_launch_app", "app": "com.apple.Preferences"}
+  ]
+}

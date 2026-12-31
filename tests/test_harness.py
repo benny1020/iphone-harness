@@ -32,35 +32,48 @@ class Client:
 
 
 class HarnessTests(unittest.TestCase):
-    def test_flow_binds_search_text_and_avoids_full_screen_result_by_default(self):
-        recipe = {"query": True, "steps": [
-            {"tool": "iphone_type_text", "text": "$query", "submit": True},
-            {"tool": "iphone_wait_for", "text": "검색 결과", "match": "exact"},
-        ]}
-        text = '생수 "2L" & 냉수'
-        plan = harness.compile_flow(recipe, "example.search", text, inspect=False)
-        self.assertEqual(plan["steps"][0], {"tool": "iphone_launch_app", "app": "example.search"})
-        self.assertEqual(plan["steps"][1]["text"], text)
-        self.assertEqual(recipe["steps"][0]["text"], "$query")
+    def test_example_compiles_to_a_guarded_batch(self):
+        path = Path(__file__).resolve().parents[1] / "examples" / "open-settings.json"
+        recipe = json.loads(path.read_text())
+        plan = harness.compile_flow(recipe, inspect=False)
+        self.assertEqual(plan["steps"], recipe["steps"])
         self.assertTrue(plan["stop_on_app_change"])
         self.assertEqual(plan["then"], "none")
-        with self.assertRaises(harness.ConnectorError):
-            harness.compile_flow(recipe, "example.search", " ", inspect=True)
+        self.assertEqual(harness.compile_flow(recipe, inspect=True)["then"], "elements")
 
-    def test_cgv_showtimes_opens_official_page_and_waits_for_expected_result(self):
-        recipes = json.loads((harness.ROOT / "flows.json").read_text())
-        plan = harness.compile_flow(recipes["cgv-web-showtimes"], None, None, inspect=False)
-        self.assertEqual(plan["steps"][0], {
-            "tool": "iphone_open_url", "url": "https://cgv.co.kr/cnm/movieBook/cinema",
-        })
-        self.assertEqual(plan["steps"][-1]["tool"], "iphone_wait_for")
-        self.assertTrue(plan["stop_on_app_change"])
+    def test_invalid_flow_is_rejected_during_offline_validation(self):
+        for document in ({"steps": []}, {"steps": [{"tool": "iphone_select_device"}]},
+                         {"steps": [{"tool": []}]}, {"steps": [None]}, {"steps": [], "then": "screenshot"}):
+            with self.subTest(document=document), self.assertRaises(harness.ConnectorError):
+                harness.compile_flow(document, inspect=False)
 
     def test_guard_refuses_ambiguous_connection(self):
         client = Client(SE3.replace("1 connected", "2 connected"))
-        with self.assertRaises(harness.ConnectorError):
-            harness.guarded_call(client, "iphone_tap", {"x": 10, "y": 10})
+        with patch.object(harness, "DEVICE_ID", None), self.assertRaises(harness.ConnectorError):
+            harness.DeviceGuard(client).call("iphone_tap", {"x": 10, "y": 10})
         self.assertEqual(client.calls, [("iphone_list_devices", {})])
+
+    def test_explicit_device_can_use_a_multi_device_inventory(self):
+        inventory = SE3.replace("1 connected", "2 connected")
+        udid = "11111111-" + "1111111111111111"
+        with patch.object(harness, "DEVICE_ID", udid), patch.object(harness, "MODEL", None):
+            self.assertEqual(harness.selected_device(inventory)["udid"], udid)
+            other = inventory.replace(udid, "22222222-" + "2" * 16)
+            self.assertIsNone(harness.selected_device(other))
+
+    def test_session_does_not_follow_a_replacement_device_of_the_same_model(self):
+        client = Client()
+        guard = harness.DeviceGuard(client)
+        with patch.object(harness, "DEVICE_ID", None), patch.object(harness, "MODEL", None):
+            guard.call("iphone_list_elements", {})
+            client.inventory = SE3.replace("11111111", "22222222")
+            with self.assertRaisesRegex(harness.ConnectorError, "selected device changed"):
+                guard.call("iphone_list_elements", {})
+        self.assertEqual(client.calls, [
+            ("iphone_list_devices", {}),
+            ("iphone_list_elements", {}),
+            ("iphone_list_devices", {}),
+        ])
 
     def test_sequence_reuses_connection_and_closes_before_releasing_lease(self):
         client = Client()
@@ -110,56 +123,40 @@ class HarnessTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 harness.save_image(image(), path)
 
-    def test_vault_handoff_uses_no_screen_and_blocks_cli_until_host_auth(self):
-        bundle_id = "example.login"
-        client = Client()
-        call = client.call
+    def test_session_stops_when_delivery_is_uncertain_even_without_tool_error(self):
+        api = Client()
+        delegate = api.call
 
-        def with_status(name, arguments):
-            result = call(name, arguments)
-            if name == "iphone_status":
-                result["content"] = [{"type": "text", "text": f"Foreground app: {bundle_id}"}]
-            return result
+        def with_unknown_delivery(name, arguments):
+            if name == "iphone_tap":
+                return {"structuredContent": {"delivery": "unknown"}, "content": []}
+            return delegate(name, arguments)
 
-        client.call = with_status
+        api.call = with_unknown_delivery
 
         @contextmanager
         def connection(*_):
-            yield client
+            yield api
 
+        messages = [
+            {"id": "tap", "tool": "iphone_tap", "arguments": {"x": 8, "y": 8}},
+            {"id": "later", "tool": "iphone_list_elements"},
+        ]
         with tempfile.TemporaryDirectory() as folder:
             lock = Path(folder) / "lock"
-            with patch.object(harness, "LOCK", lock), patch.object(harness, "OWNER", lock / "owner"), \
-                    patch.object(harness, "mcp_session", connection), patch.object(harness, "require_host_auth") as auth:
-                harness.begin_vault("demo", bundle_id)
-                auth.assert_called_once_with(check_only=True)
-                self.assertEqual(client.calls, [
-                    ("iphone_list_devices", {}),
-                    ("iphone_launch_app", {"app": bundle_id, "then": "none"}),
-                    ("iphone_status", {}),
-                ])
-                options = Namespace(output=None, developer=False, timeout=1)
+            stdout = io.StringIO()
+            with patch.object(harness, "mcp_session", connection), patch.object(harness, "LOCK", lock), \
+                    patch.object(harness, "OWNER", lock / "owner"), patch("sys.stdout", stdout), \
+                    patch("sys.stdin", io.StringIO("\n".join(map(json.dumps, messages)))):
+                self.assertEqual(harness.run_sequence(Namespace(developer=False, timeout=1)), 1)
+            self.assertFalse(lock.exists())
+        self.assertEqual([json.loads(line)["id"] for line in stdout.getvalue().splitlines()], ["tap"])
+
+    def test_manual_unlock_cannot_release_an_external_lease(self):
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Path(folder) / "lock"
+            with patch.object(harness, "LOCK", lock), patch.object(harness, "OWNER", lock / "owner"):
+                harness.take_lock("external-client")
                 with self.assertRaises(harness.ConnectorError):
-                    harness.execute_tool(options, "iphone_screenshot", {})
-                with self.assertRaises(harness.ConnectorError):
-                    harness.run(Namespace(command="unlock", name="vault-demo"))
-                auth.side_effect = harness.ConnectorError("declined")
-                with self.assertRaises(harness.ConnectorError):
-                    harness.finish_vault()
+                    harness.run(Namespace(command="unlock", name="external-client"))
                 self.assertTrue(lock.exists())
-                auth.side_effect = None
-                harness.finish_vault()
-                self.assertFalse(lock.exists())
-
-    def test_vault_releases_lock_if_foreground_is_unverified(self):
-        @contextmanager
-        def connection(*_):
-            yield Client()
-
-        with tempfile.TemporaryDirectory() as folder:
-            lock = Path(folder) / "lock"
-            with patch.object(harness, "LOCK", lock), patch.object(harness, "OWNER", lock / "owner"), \
-                    patch.object(harness, "mcp_session", connection), patch.object(harness, "require_host_auth"):
-                with self.assertRaises(harness.ConnectorError):
-                    harness.begin_vault("demo", "example.login")
-                self.assertFalse(lock.exists())

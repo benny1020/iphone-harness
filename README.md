@@ -1,127 +1,106 @@
 <h1 align="center">iPhone Harness</h1>
 
-<p align="center"><strong>A local iPhone connector for agents.</strong></p>
-
-<p align="center">
-  Run a prepared workflow, check the result, and hand sign-in back to the person holding the phone.
-</p>
+<p align="center"><strong>Observe, operate and verify on a real iPhone.</strong></p>
 
 <p align="center">
   <b>English</b> · <a href="README.ko.md">한국어</a><br />
-  <a href="#quick-start">Quick start</a> · <a href="#how-it-works">How it works</a> · <a href="#command-reference">Commands</a> · <a href="#sign-in-handoff">Sign-in</a>
+  <a href="#quick-start">Quick start</a> · <a href="#control-loop">Control loop</a> · <a href="#repeatable-flows">Flows</a> · <a href="#command-reference">Commands</a>
 </p>
+
+iPhone Harness is a local CLI for agents and scripts. It combines compact accessibility reads, live tool discovery and guarded actions over an existing iPhone connection. Use a persistent session to work through an unfamiliar screen, or run a JSON flow for a known sequence.
 
 ## Quick start
 
-Use a Mac with Python 3.9 or later and an iPhone paired with a running [iphone-control daemon](https://github.com/Derrors/iphone-control#quick-start). Follow the upstream setup to pair the phone and start the service.
+Use Python 3.9 or later on macOS or Linux and a real iPhone paired with a running [iphone-control daemon](https://github.com/Derrors/iphone-control#quick-start). The quick start below assumes the upstream binary is in `~/.local/bin`. Set `IPHONE_HARNESS_BACKEND` if you installed it elsewhere.
 
 ```bash
 git clone https://github.com/benny1020/iphone-harness.git
 cd iphone-harness
-./bin/iphone-harness status
-./bin/iphone-harness flows
+export PATH="$PWD/bin:$PATH"
+
+iphone-harness status --json
+iphone-harness tools
+iphone-harness observe --limit 20
 ```
 
-The default target is iPhone SE (3rd generation), model `iPhone14,6`. For another model, find its identifier with `iphone-control devices` and set `IPHONE_HARNESS_MODEL`. Run `./bin/iphone-harness doctor` to diagnose a connection issue.
+Any single selected iPhone can be used by default. If more than one device is attached, set `IPHONE_HARNESS_DEVICE` to the exact identifier of the device selected in the backend. Use `iphone-harness doctor` for pairing and connection diagnostics.
 
-Try the bundled CGV workflow. It opens the official cinema listings and waits for the `극장별 예매` heading, which confirms that the expected page loaded.
-
-```bash
-./bin/iphone-harness flow cgv-web-showtimes --json
-```
-
-## How it works
+## Control loop
 
 ```mermaid
 flowchart LR
-    A[Codex / Claude Code] --> B[iPhone Harness CLI]
-    C[App catalog and workflows] --> B
-    B --> D[Device check and shared lease]
-    D --> E[iphone-control MCP and daemon]
-    E --> F[Paired iPhone]
+    A[Agent or script] --> B[CLI / JSON Lines session]
+    B --> C[Device check and shared lease]
+    C --> D[iphone-control daemon]
+    D --> E[Paired iPhone]
+    E -->|Elements or screenshot| A
 ```
 
-The Python CLI discovers tools from the installed MCP backend and checks that the configured iPhone is the sole connected device selected for control before screen access or actions. A shared lease coordinates agents that use the same lock. The upstream Rust daemon handles screen reads, input and app launches. A verbatim copy of the daemon source lives in [upstream/iphone-control](upstream/iphone-control).
-
-| Feature | How to use it |
-| --- | --- |
-| **Prepared workflows** | `flows` lists the shipped routes. `flow <name>` batches the steps and checks the expected result. Use `--inspect` when you need the final screen elements. |
-| **Live tool discovery** | `tools` lists available actions. `describe <tool>` reads the schema from the running backend before you call it. |
-| **Persistent sessions** | `session` sends JSON Lines requests through one MCP connection. It stops at the first error and releases any lease it acquired. |
-| **App catalog** | `launch <alias>` opens an installed app by bundle ID. `store <alias>` opens its App Store page for installation. |
-| **Sign-in handoff** | `vault begin <alias>` opens the app and pauses cooperative screen access while the user signs in. |
-
-In three runs on a connected iPhone SE, 12 read-only status requests took a median of **554 ms** as separate CLI calls and **128 ms** through one persistent session. This measures status requests and connection setup. Screen and app timings depend on the task.
-
-## App catalog
-
-| Aliases | Example agent task |
-| --- | --- |
-| `cgv`, `megabox`, `lotte-cinema` | Compare screenings and prepare a booking. |
-| `t-membership` | Check participating cinemas and member offers. |
-| `coupang` | Compare products, prices and delivery options. |
-| `naver`, `naver-map` | Look up places, opening hours or directions. |
-
-These aliases are defined in [apps.json](apps.json). Prepared workflows are defined in [flows.json](flows.json). The bundled workflow is `cgv-web-showtimes`. Other app tasks use the phone's current screen.
-
-## Command reference
-
-These examples assume you have added `bin/` to your PATH for the current shell.
+**Observe.** Start with a small accessibility read. Use a filter when you know the element type or label. Use a screenshot for graphics and overlays.
 
 ```bash
-export PATH="$PWD/bin:$PATH"
-iphone-harness tools
-iphone-harness describe iphone_tap_element
-iphone-harness call iphone_list_elements --args '{"limit":25}' --json
+iphone-harness observe --filter Button --limit 12 --json
+iphone-harness call iphone_screenshot --output /tmp/iphone-screen.jpg
 ```
 
-Choose `session` when several requests belong together. Each response includes the request ID, result and elapsed time.
+**Act.** Query the live schema before sending arguments. Use element identifiers and exact labels when available. For example, open the built-in Settings screen and ask for one settled UI read.
+
+```bash
+iphone-harness describe iphone_launch_app
+iphone-harness call iphone_launch_app \
+  --args '{"app":"com.apple.Preferences","then":"elements"}'
+```
+
+**Verify.** Check the returned screen or wait for a specific element. Inspect the phone before retrying an action with uncertain delivery. See [device and data safety](SECURITY.md) for the operational boundaries.
+
+## Repeatable flows
+
+Put steps in a JSON file and execute them as one backend batch. The harness enables the foreground-app guard and can return the final accessibility elements on request. The backend checks step inputs before executing the batch.
+
+```bash
+iphone-harness flow examples/open-settings.json --dry-run
+iphone-harness flow examples/open-settings.json --inspect --json
+```
+
+[The sample](examples/open-settings.json) uses the Settings bundle identifier. Add exact element matches for the device's current language when your flow needs them. A dry run prints the payload without connecting or sending actions.
+
+For a task that needs decisions between actions, use one JSON Lines session. Responses include request IDs, elapsed time and the full MCP result. The session holds its device lease from the first guarded request, stops when the selected device changes and ends on a tool error or uncertain delivery.
 
 ```bash
 iphone-harness session <<'JSONL'
 {"id":"state","tool":"iphone_status"}
-{"id":"screen","tool":"iphone_list_elements","arguments":{"limit":25}}
+{"id":"buttons","tool":"iphone_list_elements","arguments":{"filter":"Button","limit":12}}
 JSONL
 ```
 
+## Command reference
+
 | Command | Use |
 | --- | --- |
-| `status` / `doctor` | Check the device and lease, or run the backend diagnostics. |
-| `tools --developer` | Include the backend's opt-in developer tools. |
-| `apps --json` | Read the app catalog from a script. |
-| `lock <name>` / `unlock <name>` | Hold the shared lease when using the backend through direct MCP. |
-| `vault list` / `vault status` | View service aliases or check whether a sign-in handoff is active. |
+| `status --json` / `doctor` | Check target selection and the lease, or run backend diagnostics. |
+| `tools` / `describe <tool>` | Discover tools and input schemas from the installed backend. |
+| `observe --filter <text> --limit <n>` | Read a bounded set of accessibility elements. |
+| `call <tool> --args <json>` | Send one tool request. Use `--args -` to read JSON from stdin. |
+| `session` | Use one MCP connection for multiple JSON Lines requests. |
+| `flow <file> --inspect` | Run a user-supplied JSON batch and read the final screen. |
+| `lock <name>` / `unlock <name>` | Hold a shared lease while using a cooperating direct MCP client. |
 
 <details>
 <summary>Configuration</summary>
 
-| Variable | Purpose |
+| Environment variable | Purpose |
 | --- | --- |
-| `IPHONE_HARNESS_MODEL` | Expected device model identifier. |
-| `IPHONE_HARNESS_BACKEND` | Path to the upstream binary. Defaults to `~/.local/bin/iphone-control`. |
-| `IPHONE_HARNESS_SOCKET` | Daemon socket. Defaults to `~/.local/share/iphone-control/ctl.sock`. |
-| `IPHONE_HARNESS_LOCK` | Shared lease path. Point cooperating clients for the same device at the same path. |
+| `IPHONE_HARNESS_DEVICE` | Optional exact identifier of the backend's selected device. |
+| `IPHONE_HARNESS_MODEL` | Optional constraint on the expected hardware model identifier. |
+| `IPHONE_HARNESS_BACKEND` | Backend executable. Defaults to `~/.local/bin/iphone-control`. |
+| `IPHONE_HARNESS_SOCKET` | Local daemon socket. Defaults to `~/.local/share/iphone-control/ctl.sock`. |
+| `IPHONE_HARNESS_LOCK` | Lease directory shared by cooperating clients. Defaults to the socket path plus `.harness-lock`. |
 
 </details>
 
-## Sign-in handoff
+## Use with agents
 
-The standalone Rust vault keeps account credentials in an encrypted local file. Build it on the Mac with Rust 1.89 or later and the Xcode Command Line Tools, then open it to set a master passphrase and add an entry.
-
-```bash
-cargo install --path vault --locked
-iphone-harness-vault
-```
-
-1. The agent runs `iphone-harness vault begin naver`, using the service alias from the catalog.
-2. You read the account details in the vault window and sign in on the iPhone.
-3. Close the sign-in screen and complete Mac authentication with `iphone-harness vault finish` to resume control.
-
-The lease is enforced by cooperating clients. Authorization, storage and trust boundaries are documented in [SECURITY.md](SECURITY.md).
-
-## Use with Codex or Claude Code
-
-Install the command and link the [agent skill](skills/iphone-harness/SKILL.md) from the root of the clone. Keep `~/.local/bin` on your PATH.
+Install the CLI and [agent skill](skills/iphone-harness/SKILL.md) from the root of the clone. Include `~/.local/bin` in your PATH.
 
 ```bash
 mkdir -p ~/.local/bin ~/.codex/skills ~/.claude/skills
@@ -130,42 +109,16 @@ ln -s "$PWD/skills/iphone-harness" ~/.codex/skills/iphone-harness
 ln -s "$PWD/skills/iphone-harness" ~/.claude/skills/iphone-harness
 ```
 
-Try asking your agent to compare movie showtimes and stop before booking. The skill describes when to use a prepared route, check the screen, hand over sign-in or ask for confirmation.
+## Build and measure
 
-## Build the phone backend
-
-A standard clone includes the complete [iphone-control v0.6.1](https://github.com/Derrors/iphone-control/tree/v0.6.1) source and its license notices. Build it from the root of the clone with Rust and the Xcode Command Line Tools.
+The Rust phone backend is included at [upstream/iphone-control](upstream/iphone-control) with its original [MIT license](upstream/iphone-control/LICENSE). It is a verbatim copy of [Derrors/iphone-control v0.6.1](https://github.com/Derrors/iphone-control/tree/v0.6.1). The Python CLI speaks the backend's MCP protocol and needs no third-party Python packages.
 
 ```bash
 cargo build --release --locked --manifest-path upstream/iphone-control/Cargo.toml -p iphone-control
 export IPHONE_HARNESS_BACKEND="$PWD/upstream/iphone-control/target/release/iphone-control"
 "$IPHONE_HARNESS_BACKEND" --version
-```
-
-Run the built binary through the [upstream setup](https://github.com/Derrors/iphone-control/tree/v0.6.1#quick-start) to configure its daemon. If it uses a custom socket, set `IPHONE_HARNESS_SOCKET` to match.
-
-For the Korean Touch ID and SE3 Home-button fixes, apply the optional compatibility patch locally before building.
-
-```bash
-git apply --directory=upstream/iphone-control patches/iphone-control-v0.6.1-se3.patch
-```
-
-## Development
-
-| Path | Contents |
-| --- | --- |
-| [bin/iphone-harness](bin/iphone-harness) | Python CLI, device checks, MCP sessions and leases. |
-| [apps.json](apps.json) · [flows.json](flows.json) | App aliases and prepared routes. |
-| [skills/iphone-harness](skills/iphone-harness) | Agent instructions for Codex and Claude Code. |
-| [upstream/iphone-control](upstream/iphone-control) | Original v0.6.1 device-control source, imported in full. |
-| [vault/](vault) · [security/](security) | Local Rust vault, sign-in confirmation and publication audit. |
-| [patches/](patches) | Optional Korean Touch ID and SE3 Home-button patch for upstream v0.6.1. |
-
-```bash
 python3 -m unittest discover -s tests
-cargo test --locked --manifest-path vault/Cargo.toml
-git config --local core.hooksPath .githooks
-python3 security/audit_public.py --history
+python3 scripts/benchmark_session.py --requests 12 --rounds 3
 ```
 
-The device-control backend comes from [Derrors/iphone-control](https://github.com/Derrors/iphone-control). The compatibility patch targets [v0.6.1](https://github.com/Derrors/iphone-control/tree/v0.6.1) and includes the [upstream MIT license](patches/LICENSE.iphone-control).
+On one connected iPhone in three rounds of 12 status requests, the median was **534 ms** for separate calls and **118 ms** for one persistent session. This measures status and connection overhead. The optional [SE3 compatibility patch](patches/iphone-control-v0.6.1-se3.patch) can be applied locally to the bundled source before building.

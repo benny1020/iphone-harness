@@ -15,20 +15,25 @@ import signal
 import subprocess
 import sys
 import time
-from urllib.parse import urlencode
 
 
-ROOT = Path(__file__).resolve().parents[1]
-LEGACY = ROOT.parent / "iphone-control"
-DEFAULT_LOCK = LEGACY / ".phone-lock" if (LEGACY / "bin/phone").is_file() else ROOT / ".phone-lock"
-LOCK = Path(os.environ.get("IPHONE_HARNESS_LOCK", DEFAULT_LOCK)).expanduser()
-OWNER = LOCK / "owner"
 BACKEND = Path(os.environ.get("IPHONE_HARNESS_BACKEND", Path.home() / ".local/bin/iphone-control")).expanduser()
 SOCKET = Path(os.environ.get("IPHONE_HARNESS_SOCKET", Path.home() / ".local/share/iphone-control/ctl.sock")).expanduser()
-MODEL = os.environ.get("IPHONE_HARNESS_MODEL", "iPhone14,6")
-DEVICE = re.compile(rf"^→ controlled .*?\({re.escape(MODEL)} [^,\n]+, ([0-9a-fA-F-]+)\)", re.MULTILINE)
+LOCK = Path(os.environ.get("IPHONE_HARNESS_LOCK", f"{SOCKET.resolve()}.harness-lock")).expanduser()
+OWNER = LOCK / "owner"
+MODEL = os.environ.get("IPHONE_HARNESS_MODEL")
+DEVICE_ID = os.environ.get("IPHONE_HARNESS_DEVICE")
+DEVICE = re.compile(
+    r"^→ controlled [^\n]*?\((?P<model>[A-Za-z][A-Za-z0-9]*,\d+) iOS [^,\n]*, "
+    r"(?P<udid>[0-9a-fA-F-]+)\)",
+    re.MULTILINE,
+)
 PASSIVE_TOOLS = {"iphone_status", "iphone_list_devices", "iphone_confirm"}
-VAULT_PREFIX = "vault-"
+FLOW_TOOLS = {
+    "iphone_tap", "iphone_tap_element", "iphone_long_press", "iphone_swipe",
+    "iphone_type_text", "iphone_press_button", "iphone_launch_app", "iphone_terminate_app",
+    "iphone_open_url", "iphone_wait_for", "wait",
+}
 
 
 class ConnectorError(Exception):
@@ -39,9 +44,20 @@ def text_result(result):
     return "\n".join(item["text"] for item in result.get("content", []) if item.get("type") == "text")
 
 
-def device_id(listing):
-    match = DEVICE.search(listing)
-    return match[1] if match and re.search(r"^1 connected\b", listing, re.MULTILINE) else None
+def selected_device(listing):
+    count = re.search(r"^(\d+) connected\b", listing, re.MULTILINE)
+    matches = list(DEVICE.finditer(listing))
+    if not count or len(matches) != 1:
+        return None
+    device = matches[0].groupdict()
+    if MODEL and device["model"] != MODEL:
+        return None
+    if DEVICE_ID:
+        if device["udid"].casefold() != DEVICE_ID.casefold():
+            return None
+    elif count[1] != "1":
+        return None
+    return device
 
 
 def backend(*args):
@@ -61,11 +77,11 @@ def current_owner():
 
 def take_lock(name):
     if not name or any(char.isspace() for char in name):
-        raise ConnectorError("잠금 이름은 공백 없이 입력해 주세요.")
+        raise ConnectorError("Lease names must be nonempty and contain no whitespace.")
     try:
-        LOCK.mkdir()
+        LOCK.mkdir(mode=0o700)
     except FileExistsError:
-        raise ConnectorError(f"이미 사용 중: {current_owner() or '잠금 생성 중'}") from None
+        raise ConnectorError(f"The device lease is held by {current_owner() or 'an acquiring client'}") from None
     try:
         OWNER.write_text(f"{name} {datetime.now():%F %T}\n")
     except BaseException:
@@ -79,7 +95,7 @@ def release_lock(name):
         return False
     owner = current_owner()
     if not owner.startswith(f"{name} "):
-        raise ConnectorError(f"다른 작업의 잠금입니다: {owner or '소유자 미확인'}")
+        raise ConnectorError(f"The lease belongs to {owner or 'an unknown owner'}")
     OWNER.unlink()
     LOCK.rmdir()
     return True
@@ -116,13 +132,13 @@ class McpClient:
         while (end := self.buffer.find(b"\n")) < 0:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
-                raise ConnectorError("MCP 응답 시간이 초과됐습니다. 조작 요청이었다면 폰 상태를 확인한 뒤 재시도하세요.")
+                raise ConnectorError("MCP request timed out. Inspect the phone before retrying an action.")
             chunk = os.read(fd, 65536)
             if not chunk:
-                raise ConnectorError("아이폰 MCP 연결이 닫혔습니다.")
+                raise ConnectorError("The MCP connection closed.")
             self.buffer.extend(chunk)
             if len(self.buffer) > 32 * 1024 * 1024:
-                raise ConnectorError("MCP 응답 크기 한도를 초과했습니다.")
+                raise ConnectorError("The MCP response exceeded the size limit.")
         line = self.buffer[:end]
         del self.buffer[:end + 1]
         return json.loads(line)
@@ -136,7 +152,7 @@ class McpClient:
             if response.get("id") != self.request_id:
                 continue
             if "error" in response:
-                raise ConnectorError(response["error"].get("message", "MCP 요청에 실패했습니다."))
+                raise ConnectorError(response["error"].get("message", "The MCP request failed."))
             return response["result"]
 
     def tools(self):
@@ -149,7 +165,7 @@ class McpClient:
             if not cursor:
                 return tools
             if cursor in cursors:
-                raise ConnectorError("MCP 기능 목록이 같은 페이지를 반복했습니다.")
+                raise ConnectorError("The backend repeated a tool-list page.")
             cursors.add(cursor)
             params = {"cursor": cursor}
 
@@ -196,15 +212,15 @@ def emit_json(value):
 
 def verify_output(path):
     if os.path.lexists(path):
-        raise ConnectorError(f"파일이 이미 있습니다: {path}")
+        raise ConnectorError(f"File already exists: {path}")
     if not path.parent.is_dir():
-        raise ConnectorError(f"저장 폴더가 없습니다: {path.parent}")
+        raise ConnectorError(f"Output directory does not exist: {path.parent}")
 
 
 def save_image(result, path):
     images = [item for item in result.get("content", []) if item.get("type") == "image"]
     if len(images) != 1:
-        raise ConnectorError("저장할 이미지가 한 장이어야 합니다. 호출 결과를 확인해 주세요.")
+        raise ConnectorError("Saving a screenshot requires exactly one image result.")
     image = images[0]
     data = base64.b64decode(image["data"], validate=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -218,7 +234,7 @@ def print_call(result, options):
     if options.output and not result.get("isError"):
         save_image(result, options.output)
         if not options.json:
-            print(f"저장: {options.output}")
+            print(f"Saved: {options.output}")
     if options.json:
         emit_json(result)
     else:
@@ -226,154 +242,87 @@ def print_call(result, options):
         if text:
             print(text, file=sys.stderr if result.get("isError") else sys.stdout)
         if not options.output and any(item.get("type") == "image" for item in result.get("content", [])):
-            print("이미지 결과는 --output으로 저장하거나 --json으로 받을 수 있습니다.", file=sys.stderr)
-    return int(bool(result.get("isError")))
+            print("Use --output to save the image, or --json to read the complete response.", file=sys.stderr)
+    return int(result_failed(result))
 
 
 def positive_seconds(value):
     seconds = float(value)
     if not math.isfinite(seconds) or seconds <= 0:
-        raise argparse.ArgumentTypeError("0보다 큰 유한한 초 단위 값이 필요합니다.")
+        raise argparse.ArgumentTypeError("The timeout must be a positive finite number of seconds.")
     return seconds
 
 
-def guarded_call(client, name, arguments):
-    if name not in PASSIVE_TOOLS:
-        inventory = client.call("iphone_list_devices", {})
-        udid = device_id(text_result(inventory))
-        if inventory.get("isError") or not udid:
-            raise ConnectorError(f"{MODEL} 기기가 단독 제어 대상으로 연결되지 않아 요청을 중단했습니다.")
-        if name == "iphone_select_device" and str(arguments.get("device", "")).lower() != udid.lower():
-            raise ConnectorError("기기 선택에는 현재 연결된 대상의 정확한 UDID가 필요합니다.")
-    return client.call(name, arguments)
+class DeviceGuard:
+    def __init__(self, client):
+        self.client = client
+        self.udid = None
+
+    def call(self, name, arguments):
+        if name not in PASSIVE_TOOLS:
+            inventory = self.client.call("iphone_list_devices", {})
+            device = selected_device(text_result(inventory))
+            if inventory.get("isError") or not device:
+                raise ConnectorError("No unambiguous control target. Check status and the device settings.")
+            udid = device["udid"].casefold()
+            if self.udid and self.udid != udid:
+                raise ConnectorError("The selected device changed during this session. Start a new session.")
+            if name == "iphone_select_device" and str(arguments.get("device", "")).casefold() != udid:
+                raise ConnectorError("Select a different device explicitly with iphone-control before reopening the harness.")
+            self.udid = udid
+        return self.client.call(name, arguments)
+
+
+def result_failed(result):
+    details = result.get("structuredContent") or {}
+    readback = details.get("readback") or {}
+    return bool(result.get("isError") or details.get("delivery") in {"unknown", "not_sent"}
+                or details.get("paste_prompt_unconfirmed") or "failed" in readback.values())
 
 
 def execute_tool(options, name, arguments):
     if not isinstance(arguments, dict):
-        raise ConnectorError("--args는 JSON 객체여야 합니다.")
+        raise ConnectorError("--args must be a JSON object.")
     if options.output:
         verify_output(options.output)
     with (nullcontext() if name in PASSIVE_TOOLS else lease()), mcp_session(options.developer, options.timeout) as client:
-        return guarded_call(client, name, arguments)
+        return DeviceGuard(client).call(name, arguments)
 
 
 def call_tool(options, name, arguments):
     return print_call(execute_tool(options, name, arguments), options)
 
 
-def compile_flow(recipe, bundle_id, query, inspect):
-    takes_query = recipe.get("query", False)
-    if takes_query and (not query or not query.strip()):
-        raise ConnectorError("검색어를 --query로 입력해 주세요.")
-    if not takes_query and query is not None:
-        raise ConnectorError("이 경로는 검색어를 받지 않습니다.")
-    if "url" in recipe:
-        url = recipe["url"]
-        if takes_query:
-            url += "?" + urlencode({recipe["query_parameter"]: query.strip()})
-        steps = [{"tool": "iphone_open_url", "url": url}]
-    else:
-        steps = [{"tool": "iphone_launch_app", "app": bundle_id}]
-    for action in recipe["steps"]:
-        step = dict(action)
-        if step.get("text") == "$query":
-            step["text"] = query
-        steps.append(step)
+def compile_flow(document, inspect):
+    if not isinstance(document, dict) or set(document) != {"steps"}:
+        raise ConnectorError("A flow is a JSON object with a steps array.")
+    steps = document["steps"]
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 20:
+        raise ConnectorError("A flow must contain 1 to 20 steps.")
+    for number, step in enumerate(steps, start=1):
+        tool = step.get("tool") if isinstance(step, dict) else None
+        if not isinstance(tool, str) or tool not in FLOW_TOOLS:
+            raise ConnectorError(f"Step {number} needs a tool supported by iphone_batch.")
     return {"steps": steps, "stop_on_app_change": True, "then": "elements" if inspect else "none"}
 
 
 def run_flow(options):
-    recipes = json.loads((ROOT / "flows.json").read_text())
-    if options.command == "flows":
-        if options.json:
-            emit_json(recipes)
-        else:
-            for name, recipe in recipes.items():
-                needs_query = " --query <검색어>" if recipe.get("query") else ""
-                print(f"{name}{needs_query}  {recipe['description']}")
+    arguments = compile_flow(json.loads(options.file.read_text(encoding="utf-8")), options.inspect)
+    if options.dry_run:
+        emit_json(arguments)
         return 0
-    recipe = recipes.get(options.name)
-    if not recipe:
-        raise ConnectorError("저장된 경로가 아닙니다. iphone-harness flows에서 확인하세요.")
-    apps = json.loads((ROOT / "apps.json").read_text())
-    bundle_id = apps[recipe["app"]]["bundle_id"] if "app" in recipe else None
-    arguments = compile_flow(recipe, bundle_id, options.query, options.inspect)
-    start = time.monotonic()
+    started = time.monotonic()
     result = execute_tool(options, "iphone_batch", arguments)
-    elapsed = round((time.monotonic() - start) * 1000)
     if options.json:
-        result["harness"] = {"flow": options.name, "elapsed_ms": elapsed}
-    elif not result.get("isError"):
-        print(f"{options.name} · {elapsed} ms")
+        result["harness"] = {"elapsed_ms": round((time.monotonic() - started) * 1000)}
     return print_call(result, options)
-
-
-def require_host_auth(check_only=False):
-    command = ["/usr/bin/swift", ROOT / "security/ConfirmHandoff.swift"]
-    if check_only:
-        command.append("--probe")
-    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, timeout=90)
-    if result.returncode != 0:
-        message = "맥 사용자 인증을 사용할 수 없습니다." if check_only else "맥 인증을 완료하지 못했습니다. 로그인 잠금을 유지합니다."
-        raise ConnectorError(message)
-
-
-def begin_vault(alias, bundle_id):
-    # Check that the owner will be able to release the handoff before taking the lease.
-    require_host_auth(check_only=True)
-    name = f"{VAULT_PREFIX}{alias}"
-    take_lock(name)
-    try:
-        with mcp_session(False, 45) as client:
-            result = guarded_call(client, "iphone_launch_app", {"app": bundle_id, "then": "none"})
-            if result.get("isError") or "alert" in text_result(result).lower():
-                raise ConnectorError("등록된 앱을 열 수 없습니다. 아이폰에서 가로막는 화면을 확인해 주세요.")
-            status = client.call("iphone_status", {})
-            if status.get("isError") or f"Foreground app: {bundle_id}" not in text_result(status).splitlines():
-                raise ConnectorError("등록된 앱이 전면에 있는지 확인하지 못했습니다.")
-    except BaseException:
-        release_lock(name)
-        raise
-
-
-def finish_vault():
-    owner = current_owner()
-    name = owner.partition(" ")[0]
-    if not name.startswith(VAULT_PREFIX):
-        raise ConnectorError("진행 중인 금고 로그인이 없습니다.")
-    require_host_auth()
-    if current_owner() != owner:
-        raise ConnectorError("로그인 잠금 소유자가 바뀌었습니다. 현재 잠금을 확인해 주세요.")
-    release_lock(name)
-
-
-def run_vault(options):
-    if options.vault_command == "list":
-        apps = json.loads((ROOT / "apps.json").read_text())
-        for alias, app in apps.items():
-            print(f"{alias}  {app['name']}")
-    elif options.vault_command == "status":
-        owner = current_owner().partition(" ")[0]
-        active = owner[len(VAULT_PREFIX):] if owner.startswith(VAULT_PREFIX) else "없음"
-        print(f"금고 로그인 진행: {active}")
-    elif options.vault_command == "begin":
-        apps = json.loads((ROOT / "apps.json").read_text())
-        app = apps.get(options.service)
-        if not app:
-            raise ConnectorError("지원 서비스는 iphone-harness vault list에서 확인하세요.")
-        begin_vault(options.service, app["bundle_id"])
-        print(f"{app['name']}을 열었습니다. Rust 금고 창에서만 자격증명을 확인해 아이폰에 직접 입력하고, 로그인 화면을 닫은 뒤 vault finish를 실행하세요.")
-    else:
-        finish_vault()
-        print("금고 로그인 잠금을 해제했습니다.")
-    return 0
 
 
 def run_sequence(options):
     """One line per request. Keep one MCP process and one lease for the entire sequence."""
     held = False
     with ExitStack() as leases, mcp_session(options.developer, options.timeout) as client:
+        guard = DeviceGuard(client)
         for number, line in enumerate(sys.stdin, start=1):
             if not line.strip():
                 continue
@@ -382,26 +331,26 @@ def run_sequence(options):
             try:
                 request = json.loads(line)
                 if not isinstance(request, dict):
-                    raise ConnectorError("각 줄에는 JSON 객체가 필요합니다.")
+                    raise ConnectorError("Each line must be a JSON object.")
                 request_id = request.get("id", number)
                 name, args = request.get("tool"), request.get("arguments", {})
                 if not isinstance(name, str) or not name.startswith("iphone_") or not isinstance(args, dict):
-                    raise ConnectorError("각 요청에 iphone_* 도구 이름과 arguments 객체가 필요합니다.")
+                    raise ConnectorError("Each request needs an iphone_* tool name and an arguments object.")
                 output = request.get("output")
                 if output is not None and not isinstance(output, str):
-                    raise ConnectorError("output은 저장할 이미지의 파일 경로입니다.")
+                    raise ConnectorError("output must be an image file path.")
                 if output is not None:
                     output = Path(output)
                     verify_output(output)
                 if not held and name not in PASSIVE_TOOLS:
                     leases.enter_context(lease())
                     held = True
-                result = guarded_call(client, name, args)
+                result = guard.call(name, args)
                 if output is not None and not result.get("isError"):
                     save_image(result, output)
                 response = {"id": request_id, "result": result, "elapsed_ms": round((time.monotonic() - start) * 1000)}
                 print(json.dumps(response, ensure_ascii=False), flush=True)
-                if result.get("isError"):
+                if result_failed(result):
                     return 1
             except (ConnectorError, OSError, ValueError) as error:
                 print(json.dumps({"id": request_id, "error": str(error)}, ensure_ascii=False), flush=True)
@@ -410,101 +359,79 @@ def run_sequence(options):
 
 
 def parser():
-    cli = argparse.ArgumentParser(description="아이폰 제어 하네스")
+    cli = argparse.ArgumentParser(description="Local iPhone control harness")
     commands = cli.add_subparsers(dest="command", required=True)
-    commands.add_parser("status", help="연결과 작업 잠금 확인")
-    commands.add_parser("doctor", help="iphone-control 데몬과 연결 진단")
-    commands.add_parser("lock", help="직접 MCP를 사용할 때 작업 잠금 획득").add_argument("name")
-    commands.add_parser("unlock", help="내 작업 잠금 해제").add_argument("name")
-    vault = commands.add_parser("vault", help="서비스 별칭과 보호된 로그인 인계")
-    vault_commands = vault.add_subparsers(dest="vault_command", required=True)
-    vault_commands.add_parser("list", help="지원 서비스 별칭 조회")
-    vault_commands.add_parser("status", help="로그인 보호 상태 조회")
-    vault_commands.add_parser("begin", help="등록된 앱을 열고 화면 조작을 잠금").add_argument("service")
-    vault_commands.add_parser("finish", help="맥 사용자 인증 후 로그인 잠금 해제")
-    tools = commands.add_parser("tools", help="설치된 MCP 기능 목록")
-    describe = commands.add_parser("describe", help="기능 설명과 입력 JSON 스키마")
-    call = commands.add_parser("call", help="MCP 기능 한 개 호출")
-    run = commands.add_parser("session", help="JSONL 요청을 같은 MCP 연결에서 순서대로 실행")
-    commands.add_parser("flows", help="미리 확인한 앱 작업 경로 목록").add_argument("--json", action="store_true")
-    flow = commands.add_parser("flow", help="미리 확인한 경로를 한 배치로 실행")
-    flow.add_argument("name")
-    flow.add_argument("--query")
-    flow.add_argument("--inspect", action="store_true", help="경로 끝에서 전체 화면 요소도 읽음")
-    flow.add_argument("--json", action="store_true")
-    flow.set_defaults(output=None, developer=False)
-    flow.add_argument("--timeout", type=positive_seconds, default=120)
-    apps = commands.add_parser("apps", help="쇼핑, 검색, 영화·교통용 앱 카탈로그")
-    apps.add_argument("--json", action="store_true")
-    store = commands.add_parser("store", help="앱 카탈로그에 있는 App Store 페이지 열기")
-    launch = commands.add_parser("launch", help="앱 카탈로그의 정확한 번들 ID로 앱 열기")
-    for command in (store, launch):
-        command.add_argument("app")
-        command.add_argument("--json", action="store_true")
-        command.set_defaults(output=None)
-    for command in (tools, describe, call, run, store, launch):
-        command.add_argument("--developer", action="store_true", help="옵트인 개발자 도구 포함")
-        command.add_argument("--timeout", type=positive_seconds, default=120, help="MCP 요청별 제한 시간(초)")
-    tools.add_argument("--json", action="store_true")
+    status = commands.add_parser("status", help="Check the control target and shared lease")
+    status.add_argument("--json", action="store_true")
+    commands.add_parser("doctor", help="Run the backend connection diagnostics")
+    commands.add_parser("lock", help="Acquire the shared lease for a direct MCP client").add_argument("name")
+    commands.add_parser("unlock", help="Release a lease acquired with lock").add_argument("name")
+    tools = commands.add_parser("tools", help="List the tools advertised by the installed backend")
+    describe = commands.add_parser("describe", help="Show a tool's input schema")
+    call = commands.add_parser("call", help="Call one MCP tool")
+    observe = commands.add_parser("observe", help="Read a bounded set of accessibility elements")
+    run = commands.add_parser("session", help="Stream JSON Lines requests over one MCP connection")
+    flow = commands.add_parser("flow", help="Run user-supplied steps in one guarded batch")
+    for command in (tools, describe, call, observe, run, flow):
+        command.add_argument("--timeout", type=positive_seconds, default=120, help="Timeout per MCP request in seconds")
+        command.set_defaults(output=None, developer=False)
+    for command in (tools, describe, call, run):
+        command.add_argument("--developer", action="store_true", help="Enable the backend's developer tools")
+    for command in (tools, call, observe, flow):
+        command.add_argument("--json", action="store_true", help="Print machine-readable output")
     describe.add_argument("tool")
     call.add_argument("tool")
-    call.add_argument("--args", default="{}", help="JSON 객체. '-'면 표준 입력에서 읽음")
-    call.add_argument("--json", action="store_true", help="MCP 결과를 JSON으로 출력")
-    call.add_argument("--output", type=Path, help="이미지 한 장을 새 파일에 저장")
+    call.add_argument("--args", default="{}", help="JSON object. Use '-' to read from standard input")
+    call.add_argument("--output", type=Path, help="Save a single screenshot to a new file")
+    observe.add_argument("--filter", default="", help="Match a type, label, name or value")
+    observe.add_argument("--limit", type=int, default=25, help="Maximum element count")
+    flow.add_argument("file", type=Path, help="JSON file containing steps")
+    flow.add_argument("--inspect", action="store_true", help="Include the final accessibility elements")
+    flow.add_argument("--dry-run", action="store_true", help="Print the batch payload without connecting to the phone")
     return cli
 
 
 def run(options):
     if options.command == "status":
         local = backend("devices")
-        print(f"폰: {MODEL} 연결됨" if local.returncode == 0 and device_id(local.stdout) else f"폰: {MODEL} 단독 연결 확인 안 됨")
-        print(f"잠금: {current_owner() or '생성 중'}" if LOCK.exists() else "잠금: 없음")
+        target = selected_device(local.stdout) if local.returncode == 0 else None
+        held = LOCK.exists()
+        if options.json:
+            emit_json({"ready": target is not None, "model": target["model"] if target else None, "lease_held": held})
+        else:
+            print(f"Device: {target['model']} selected" if target else "Device: no unambiguous control target")
+            print(f"Lease: {current_owner() or 'acquiring'}" if held else "Lease: free")
         return 0
-    if options.command == "lock":
-        if options.name.startswith(VAULT_PREFIX):
-            raise ConnectorError("금고 로그인 잠금은 vault begin으로 시작합니다.")
-        local = backend("devices")
-        if local.returncode or not device_id(local.stdout):
-            raise ConnectorError(f"{MODEL} 기기가 단독 제어 대상으로 연결되지 않아 잠금을 잡지 않았습니다.")
-        take_lock(options.name)
-        print(f"잠금: {options.name}")
+    if options.command in {"lock", "unlock"}:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", options.name):
+            raise ConnectorError("Use letters, digits, underscores, hyphens or periods for the lease name.")
+        name = f"manual-{options.name}"
+        if options.command == "lock":
+            local = backend("devices")
+            if local.returncode or not selected_device(local.stdout):
+                raise ConnectorError("No unambiguous control target. Check status before acquiring a lease.")
+            take_lock(name)
+            print(f"Lease acquired: {options.name}")
+        else:
+            print("Lease released" if release_lock(name) else "No active lease")
         return 0
-    if options.command == "unlock":
-        if options.name.startswith(VAULT_PREFIX):
-            raise ConnectorError("금고 로그인 잠금은 vault finish로 해제합니다.")
-        print("해제" if release_lock(options.name) else "잠금 없음")
-        return 0
-    if options.command == "vault":
-        return run_vault(options)
     if options.command == "doctor":
         result = backend("doctor")
         print(result.stdout, end="")
         if result.stderr:
             print(result.stderr, file=sys.stderr, end="")
         return result.returncode
-
     if options.command == "call":
         arguments = json.loads(sys.stdin.read() if options.args == "-" else options.args)
         return call_tool(options, options.tool, arguments)
+    if options.command == "observe":
+        if options.limit < 1:
+            raise ConnectorError("--limit must be positive.")
+        return call_tool(options, "iphone_list_elements", {"filter": options.filter, "limit": options.limit})
     if options.command == "session":
         return run_sequence(options)
-    if options.command in {"flows", "flow"}:
+    if options.command == "flow":
         return run_flow(options)
-    if options.command in {"apps", "store", "launch"}:
-        catalog = json.loads((ROOT / "apps.json").read_text())
-        if options.command == "apps":
-            if options.json:
-                emit_json(catalog)
-            else:
-                for key, app in catalog.items():
-                    print(f"{key}  {app['name']}  {app['use']}")
-            return 0
-        app = catalog.get(options.app)
-        if not app:
-            raise ConnectorError("앱 카탈로그에서 영문 이름을 확인하세요: iphone-harness apps")
-        if options.command == "launch":
-            return call_tool(options, "iphone_launch_app", {"app": app["bundle_id"], "then": "elements"})
-        return call_tool(options, "iphone_open_url", {"url": app["store"], "then": "elements"})
     with mcp_session(options.developer, options.timeout) as client:
         tools = {tool["name"]: tool for tool in client.tools()}
         if options.command == "tools":
@@ -516,7 +443,7 @@ def run(options):
                     print(f"{tool['name']}  {lines[0] if lines else ''}")
             return 0
         if options.tool not in tools:
-            raise ConnectorError(f"등록된 기능이 아닙니다: {options.tool}. iphone-harness tools에서 확인하세요.")
+            raise ConnectorError(f"Unknown tool: {options.tool}. Run iphone-harness tools to see available tools.")
         emit_json(tools[options.tool])
         return 0
 

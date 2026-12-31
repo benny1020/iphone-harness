@@ -1,9 +1,0 @@
-{
-  "cgv-web-showtimes": {
-    "description": "CGV 공식 극장별 예매·상영시간 페이지로 바로 이동",
-    "url": "https://cgv.co.kr/cnm/movieBook/cinema",
-    "steps": [
-      {"tool": "iphone_wait_for", "text": "극장별 예매", "timeout": 10}
-    ]
-  }
-}
