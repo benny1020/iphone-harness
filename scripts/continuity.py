@@ -8,6 +8,7 @@ import platform
 import plistlib
 import select
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -182,9 +183,16 @@ def main():
     print(json.dumps({"ok": True}))
 
 
+def interrupt(_signal, _frame):
+    raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupt)
     try:
         main()
+    except KeyboardInterrupt:
+        raise SystemExit(130)
     except (ContinuityError, OSError, subprocess.TimeoutExpired) as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(1)
