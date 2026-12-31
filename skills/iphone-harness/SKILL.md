@@ -11,6 +11,6 @@ description: Inspect a trusted USB-connected iPhone, list its installed apps, la
 4. Use `call` for one request, `session` for connected requests, and `flow <file.json>` for guarded launches and text-based checks. A dry run checks the plan shape without connecting to a phone.
 5. If an action timed out, inspect before deciding to retry. Treat system permission prompts and authentication as user actions.
 
-For a requested photo, microphone recording or video, use `iphone-harness media` after the user has enabled the Media companion on the phone. The app displays the session code for local terminal entry. Keep the code and captured files out of the conversation and logs.
+For a requested photo, microphone recording or video, use `iphone-harness media`. The USB companion displays the session code for local terminal entry. On a Mac, `media status --via continuity` checks the Apple-provided rear camera and microphone sources. Keep session codes and captured files out of the conversation and logs.
 
 See the [public README](../../README.md).

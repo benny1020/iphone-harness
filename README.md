@@ -67,6 +67,8 @@ iphone-harness media video --camera front --microphone --seconds 10 --output cli
 
 Run `iphone-harness media stop` in another terminal to finish a recording early. The original command saves the resulting file. Video records silently by default. The companion shows when it is capturing and stops capture when USB control is disabled or the app leaves the foreground.
 
+On macOS 14+, the `--via continuity` option uses Apple's Continuity Camera. Check availability with `iphone-harness media status --via continuity`. This option supports the rear camera and microphone when macOS exposes them. The front camera uses the iOS companion. Use the same `--via continuity` flag on `stop` when stopping a Continuity recording. [Media setup](companion/README.md)
+
 ## Repeatable flows
 
 Run a JSON plan in one connection. Plans can launch apps, wait, and check for an exact text match. The backend validates the steps before execution and stops on failure. Match text to the language on the iPhone.

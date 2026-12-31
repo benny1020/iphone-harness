@@ -21,6 +21,20 @@ Recordings run for 1 to 120 seconds. Run `media stop` while the recording comman
 
 The session expires after 10 minutes or when the app leaves the foreground. Use **Disable USB control** to end it immediately. The app listens on the phone's loopback interface, and the Rust backend reaches it through the trusted USB connection.
 
+## Apple Continuity Camera
+
+On macOS 14 or later, `--via continuity` uses the iPhone sources exposed by macOS. The host builds its native Swift helper on first use. [Apple's Continuity Camera setup](https://support.apple.com/en-us/102546)
+
+```bash
+iphone-harness media status --via continuity
+iphone-harness media photo --via continuity --output photo.jpg
+iphone-harness media audio --via continuity --seconds 10 --output audio.m4a
+iphone-harness media video --via continuity --microphone --seconds 10 --output video.mov
+iphone-harness media stop --via continuity
+```
+
+This route uses Apple's rear camera source and macOS camera and microphone authorization. The host matches the iPhone sources from AVFoundation before it captures. The USB companion provides the front camera selector and its own foreground session controls.
+
 ## Build check
 
 ```bash

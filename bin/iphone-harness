@@ -324,6 +324,8 @@ def run_media(options):
         raise ConnectorError("--microphone is available for video.")
     if options.output:
         verify_output(options.output)
+    if options.via == "continuity":
+        return run_continuity_media(options, is_capture)
     if not options.code_stdin and not sys.stdin.isatty():
         raise ConnectorError("Open a terminal to enter the session code, or provide it privately with --code-stdin.")
     code = sys.stdin.readline(32).strip() if options.code_stdin else getpass.getpass("iPhone Media session code: ").strip()
@@ -349,6 +351,30 @@ def run_media(options):
     return 0
 
 
+def run_continuity_media(options, is_capture):
+    if options.code_stdin:
+        raise ConnectorError("Continuity uses macOS media authorization.")
+    payload = {
+        "operation": options.operation,
+        "output": str(options.output) if options.output else None,
+        "camera": options.camera,
+        "seconds": options.seconds or 10,
+        "microphone": options.microphone,
+        "stop_socket": str(LOCK / "media-stop"),
+    }
+    helper = ROOT / "scripts/continuity.py"
+    with lease() if is_capture else nullcontext():
+        result = subprocess.run([sys.executable, helper], input=json.dumps(payload), text=True,
+                                capture_output=True, timeout=payload["seconds"] + 80)
+    if result.returncode:
+        raise ConnectorError(result.stderr.strip() or "Continuity operation failed.")
+    if options.output:
+        print(f"Saved: {options.output}")
+    else:
+        emit_json(json.loads(result.stdout))
+    return 0
+
+
 def parser():
     cli = argparse.ArgumentParser(description="Local iPhone control harness")
     commands = cli.add_subparsers(dest="command", required=True)
@@ -365,6 +391,7 @@ def parser():
     flow = commands.add_parser("flow", help="Run user-supplied steps in one guarded batch")
     media = commands.add_parser("media", help="Control the paired camera and microphone companion")
     media.add_argument("operation", choices=("status", "photo", "audio", "video", "stop"))
+    media.add_argument("--via", choices=("usb", "continuity"), default="usb", help="Media transport")
     media.add_argument("--camera", choices=("front", "back"), help="Camera for a photo or video")
     media.add_argument("--seconds", type=int, help="Audio or video duration, from 1 to 120 seconds")
     media.add_argument("--microphone", action="store_true", help="Include microphone audio in a video")

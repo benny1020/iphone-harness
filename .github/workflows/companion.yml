@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - companion/**
+      - scripts/ContinuityCapture.swift
       - .github/workflows/companion.yml
   pull_request:
     paths:
       - companion/**
+      - scripts/ContinuityCapture.swift
       - .github/workflows/companion.yml
 
 permissions:
@@ -19,6 +21,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build the native macOS Continuity helper
+        run: >
+          xcrun swiftc -O -swift-version 5
+          companion/Sources/Capture.swift scripts/ContinuityCapture.swift
+          -o "$RUNNER_TEMP/HarnessContinuity"
       - name: Build unsigned simulator app
         run: >
           xcodebuild -project companion/HarnessMedia.xcodeproj

@@ -18,6 +18,8 @@ The optional Media companion listens on the iPhone loopback interface. The host 
 
 The app shows the capture in progress. Disabling USB control, leaving the foreground or losing the capture connection ends the session or active capture. Files are transferred directly to the host and saved privately using a new output path. The phone removes its temporary recording after transfer or cancellation.
 
+The optional macOS Continuity path uses system camera and microphone permissions. It selects an iPhone source, holds the shared lease during capture, and exposes its stop socket only inside that lease directory. Both media paths create private output files and refuse to overwrite a file.
+
 ## Repository audit
 
 ```bash

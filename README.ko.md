@@ -67,6 +67,8 @@ iphone-harness media video --camera front --microphone --seconds 10 --output cli
 
 다른 터미널에서 `iphone-harness media stop`을 실행하면 녹화를 일찍 끝내고, 처음 명령이 파일을 저장합니다. 영상은 기본적으로 무음입니다. 촬영 상태는 아이폰 화면에 표시되며, USB 제어를 끄거나 앱을 벗어나면 촬영이 중단됩니다.
 
+macOS 14 이상에서는 `--via continuity`로 Apple 연속성 카메라를 사용할 수 있습니다. `iphone-harness media status --via continuity`에서 인식과 권한 상태를 확인합니다. 이 경로는 후면 카메라와 마이크를 지원하며, 전면 카메라는 iOS Media 앱에서 선택합니다. 녹화를 일찍 끝내려면 `stop`에도 `--via continuity`를 붙입니다. [설정 안내](companion/README.md)
+
 ## 반복 실행
 
 JSON 계획을 하나의 기기 연결에서 실행합니다. 앱 실행, 대기, 화면의 정확한 텍스트 확인을 순서대로 넣을 수 있습니다. 백엔드는 실행 전 단계의 형식을 검사하고 실패한 단계에서 멈춥니다. 화면 글자 조건은 아이폰의 표시 언어에 맞춥니다.

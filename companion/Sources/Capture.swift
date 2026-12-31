@@ -45,17 +45,25 @@ final class Capture: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutpu
     typealias Completion = (Result<CapturePayload, CaptureError>) -> Void
 
     private let queue = DispatchQueue(label: "dev.iphoneharness.capture")
+    private let workingDirectory: URL
     private var finish: Completion?
     private var session: AVCaptureSession?
     private var photo: AVCapturePhotoOutput?
-    private var movie: AVCaptureMovieFileOutput?
+    private var fileRecorder: AVCaptureFileOutput?
+    private var fileMIME: String?
     private var audio: AVAudioRecorder?
     private var deadline: DispatchWorkItem?
     private var fileURL: URL?
     private var usesAudioSession = false
-    private var pendingMovieStop = false
+    private var pendingFileStop = false
 
-    func start(_ request: MediaRequest, completion: @escaping Completion) {
+    init(workingDirectory: URL = FileManager.default.temporaryDirectory) {
+        self.workingDirectory = workingDirectory
+        super.init()
+    }
+
+    func start(_ request: MediaRequest, camera: AVCaptureDevice? = nil,
+               microphone: AVCaptureDevice? = nil, completion: @escaping Completion) {
         queue.async {
             guard self.finish == nil else {
                 completion(.failure(.unavailable))
@@ -65,9 +73,17 @@ final class Capture: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutpu
             do {
                 switch request.operation {
                 case .photo, .video:
-                    try self.startCamera(request)
+                    try self.startCamera(request, cameraSource: camera, microphoneSource: microphone)
                 case .audio:
+                    #if os(macOS)
+                    if let microphone = microphone {
+                        try self.startExternalAudio(device: microphone, seconds: request.seconds ?? 10)
+                    } else {
+                        try self.startAudio(seconds: request.seconds ?? 10)
+                    }
+                    #else
                     try self.startAudio(seconds: request.seconds ?? 10)
+                    #endif
                 case .status, .stop:
                     throw CaptureError.unavailable
                 }
@@ -86,20 +102,21 @@ final class Capture: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutpu
     func cancel() {
         queue.async {
             guard self.finish != nil else { return }
-            if let movie = self.movie, movie.isRecording {
-                movie.stopRecording()
+            if let output = self.fileRecorder, output.isRecording {
+                output.stopRecording()
             }
             self.audio?.stop()
             self.complete(.failure(.inactive))
         }
     }
 
-    private func startCamera(_ request: MediaRequest) throws {
+    private func startCamera(_ request: MediaRequest, cameraSource: AVCaptureDevice?,
+                             microphoneSource: AVCaptureDevice?) throws {
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
             throw CaptureError.permission
         }
         let position: AVCaptureDevice.Position = request.camera == "front" ? .front : .back
-        guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position) else {
+        guard let camera = cameraSource ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position) else {
             throw CaptureError.unavailable
         }
 
@@ -127,7 +144,7 @@ final class Capture: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutpu
             guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
                 throw CaptureError.permission
             }
-            guard let microphone = AVCaptureDevice.default(for: .audio) else {
+            guard let microphone = microphoneSource ?? AVCaptureDevice.default(for: .audio) else {
                 throw CaptureError.unavailable
             }
             let audioInput = try AVCaptureDeviceInput(device: microphone)
@@ -144,7 +161,8 @@ final class Capture: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutpu
         output.minFreeDiskSpaceLimit = 64 * 1024 * 1024
         let seconds = request.seconds ?? 10
         output.maxRecordedDuration = CMTime(value: Int64(seconds), timescale: 1)
-        movie = output
+        fileRecorder = output
+        fileMIME = "video/quicktime"
 
         let url = temporary("mov")
         fileURL = url
@@ -153,6 +171,35 @@ final class Capture: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutpu
         output.startRecording(to: url, recordingDelegate: self)
         stop(after: seconds)
     }
+
+    #if os(macOS)
+    private func startExternalAudio(device: AVCaptureDevice, seconds: Int) throws {
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            throw CaptureError.permission
+        }
+        let session = AVCaptureSession()
+        let input = try AVCaptureDeviceInput(device: device)
+        let output = AVCaptureAudioFileOutput()
+        guard session.canAddInput(input), session.canAddOutput(output),
+              AVCaptureAudioFileOutput.availableOutputFileTypes().contains(.m4a) else {
+            throw CaptureError.unavailable
+        }
+        session.addInput(input)
+        session.addOutput(output)
+        output.maxRecordedDuration = CMTime(value: Int64(seconds), timescale: 1)
+        output.audioSettings = [AVFormatIDKey: kAudioFormatMPEG4AAC]
+        fileRecorder = output
+        fileMIME = "audio/mp4"
+        self.session = session
+
+        let url = temporary("m4a")
+        fileURL = url
+        session.startRunning()
+        guard session.isRunning else { throw CaptureError.capture_failed }
+        output.startRecording(to: url, outputFileType: .m4a, recordingDelegate: self)
+        stop(after: seconds)
+    }
+    #endif
 
     private func startAudio(seconds: Int) throws {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
@@ -186,9 +233,9 @@ final class Capture: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutpu
     }
 
     private func finishRecording() {
-        if let movie = movie {
-            if movie.isRecording { movie.stopRecording() }
-            else { pendingMovieStop = true }
+        if let output = fileRecorder {
+            if output.isRecording { output.stopRecording() }
+            else { pendingFileStop = true }
         } else if let audio = audio, let url = fileURL {
             audio.stop()
             complete(.success(.file(url, mime: "audio/mp4")))
@@ -200,9 +247,10 @@ final class Capture: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutpu
         finish = nil
         deadline?.cancel()
         deadline = nil
-        pendingMovieStop = false
+        pendingFileStop = false
         photo = nil
-        movie = nil
+        fileRecorder = nil
+        fileMIME = nil
         audio = nil
         session?.stopRunning()
         session = nil
@@ -220,7 +268,7 @@ final class Capture: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutpu
     }
 
     private func temporary(_ suffix: String) -> URL {
-        FileManager.default.temporaryDirectory
+        workingDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension(suffix)
     }
@@ -248,8 +296,8 @@ final class Capture: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutpu
     func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo url: URL,
                     from connections: [AVCaptureConnection]) {
         queue.async {
-            guard self.movie === output, self.pendingMovieStop else { return }
-            self.movie?.stopRecording()
+            guard self.fileRecorder === output, self.pendingFileStop else { return }
+            output.stopRecording()
         }
     }
 
@@ -257,12 +305,12 @@ final class Capture: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutpu
                     from connections: [AVCaptureConnection], error: Error?) {
         let playable = error == nil || ((error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool) == true
         queue.async {
-            guard self.movie === output else {
+            guard self.fileRecorder === output, let mime = self.fileMIME else {
                 try? FileManager.default.removeItem(at: url)
                 return
             }
             if playable {
-                self.complete(.success(.file(url, mime: "video/quicktime")))
+                self.complete(.success(.file(url, mime: mime)))
             } else {
                 self.complete(.failure(.capture_failed))
             }

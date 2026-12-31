@@ -130,7 +130,7 @@ class HarnessTests(unittest.TestCase):
     def test_media_code_only_goes_to_backend_stdin(self):
         code = "12345678"
         options = Namespace(operation="video", camera="front", seconds=3, microphone=True,
-                            output=Path("capture.mov"), code_stdin=True)
+                            output=Path("capture.mov"), code_stdin=True, via="usb")
         response = CompletedProcess([], 0, '{"ok":true,"bytes":3}', "")
         stdout = io.StringIO()
         with patch.object(harness, "verify_output"), patch.object(harness, "lease", nullcontext), \
