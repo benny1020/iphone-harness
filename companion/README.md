@@ -29,4 +29,4 @@ xcodebuild -project companion/HarnessMedia.xcodeproj -scheme HarnessMedia \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
-The unsigned simulator build checks the project and privacy usage strings. Capture and USB forwarding require a development-signed build on an iPhone.
+CI builds the unsigned app for both the simulator and the iPhone SDK and checks the privacy usage strings. Capture and USB forwarding require a development-signed build on an iPhone.
