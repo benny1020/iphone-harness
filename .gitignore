@@ -9,3 +9,13 @@ __pycache__/
 *.png
 *.ipa
 *.app/
+/vault/target/
+*.vault
+*.age
+*.keychain
+*.keychain-db
+*.key
+*.pem
+*.p12
+*.mobileprovision
+.DS_Store

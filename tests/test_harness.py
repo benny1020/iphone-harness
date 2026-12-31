@@ -109,3 +109,57 @@ class HarnessTests(unittest.TestCase):
             self.assertNotIn("data", result["content"][0])
             with self.assertRaises(FileExistsError):
                 harness.save_image(image(), path)
+
+    def test_vault_handoff_uses_no_screen_and_blocks_cli_until_host_auth(self):
+        bundle_id = "example.login"
+        client = Client()
+        call = client.call
+
+        def with_status(name, arguments):
+            result = call(name, arguments)
+            if name == "iphone_status":
+                result["content"] = [{"type": "text", "text": f"Foreground app: {bundle_id}"}]
+            return result
+
+        client.call = with_status
+
+        @contextmanager
+        def connection(*_):
+            yield client
+
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Path(folder) / "lock"
+            with patch.object(harness, "LOCK", lock), patch.object(harness, "OWNER", lock / "owner"), \
+                    patch.object(harness, "mcp_session", connection), patch.object(harness, "require_host_auth") as auth:
+                harness.begin_vault("demo", bundle_id)
+                auth.assert_called_once_with(check_only=True)
+                self.assertEqual(client.calls, [
+                    ("iphone_list_devices", {}),
+                    ("iphone_launch_app", {"app": bundle_id, "then": "none"}),
+                    ("iphone_status", {}),
+                ])
+                options = Namespace(output=None, developer=False, timeout=1)
+                with self.assertRaises(harness.ConnectorError):
+                    harness.execute_tool(options, "iphone_screenshot", {})
+                with self.assertRaises(harness.ConnectorError):
+                    harness.run(Namespace(command="unlock", name="vault-demo"))
+                auth.side_effect = harness.ConnectorError("declined")
+                with self.assertRaises(harness.ConnectorError):
+                    harness.finish_vault()
+                self.assertTrue(lock.exists())
+                auth.side_effect = None
+                harness.finish_vault()
+                self.assertFalse(lock.exists())
+
+    def test_vault_releases_lock_if_foreground_is_unverified(self):
+        @contextmanager
+        def connection(*_):
+            yield Client()
+
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Path(folder) / "lock"
+            with patch.object(harness, "LOCK", lock), patch.object(harness, "OWNER", lock / "owner"), \
+                    patch.object(harness, "mcp_session", connection), patch.object(harness, "require_host_auth"):
+                with self.assertRaises(harness.ConnectorError):
+                    harness.begin_vault("demo", "example.login")
+                self.assertFalse(lock.exists())

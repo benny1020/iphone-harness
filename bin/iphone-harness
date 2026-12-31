@@ -28,6 +28,7 @@ SOCKET = Path(os.environ.get("IPHONE_HARNESS_SOCKET", Path.home() / ".local/shar
 MODEL = os.environ.get("IPHONE_HARNESS_MODEL", "iPhone14,6")
 DEVICE = re.compile(rf"^→ controlled .*?\({re.escape(MODEL)} [^,\n]+, ([0-9a-fA-F-]+)\)", re.MULTILINE)
 PASSIVE_TOOLS = {"iphone_status", "iphone_list_devices", "iphone_confirm"}
+VAULT_PREFIX = "vault-"
 
 
 class ConnectorError(Exception):
@@ -307,6 +308,68 @@ def run_flow(options):
     return print_call(result, options)
 
 
+def require_host_auth(check_only=False):
+    command = ["/usr/bin/swift", ROOT / "security/ConfirmHandoff.swift"]
+    if check_only:
+        command.append("--probe")
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=90)
+    if result.returncode != 0:
+        message = "맥 사용자 인증을 사용할 수 없습니다." if check_only else "맥 인증을 완료하지 못했습니다. 로그인 잠금을 유지합니다."
+        raise ConnectorError(message)
+
+
+def begin_vault(alias, bundle_id):
+    # Check that the owner will be able to release the handoff before taking the lease.
+    require_host_auth(check_only=True)
+    name = f"{VAULT_PREFIX}{alias}"
+    take_lock(name)
+    try:
+        with mcp_session(False, 45) as client:
+            result = guarded_call(client, "iphone_launch_app", {"app": bundle_id, "then": "none"})
+            if result.get("isError") or "alert" in text_result(result).lower():
+                raise ConnectorError("등록된 앱을 열 수 없습니다. 아이폰에서 가로막는 화면을 확인해 주세요.")
+            status = client.call("iphone_status", {})
+            if status.get("isError") or f"Foreground app: {bundle_id}" not in text_result(status).splitlines():
+                raise ConnectorError("등록된 앱이 전면에 있는지 확인하지 못했습니다.")
+    except BaseException:
+        release_lock(name)
+        raise
+
+
+def finish_vault():
+    owner = current_owner()
+    name = owner.partition(" ")[0]
+    if not name.startswith(VAULT_PREFIX):
+        raise ConnectorError("진행 중인 금고 로그인이 없습니다.")
+    require_host_auth()
+    if current_owner() != owner:
+        raise ConnectorError("로그인 잠금 소유자가 바뀌었습니다. 현재 잠금을 확인해 주세요.")
+    release_lock(name)
+
+
+def run_vault(options):
+    if options.vault_command == "list":
+        apps = json.loads((ROOT / "apps.json").read_text())
+        for alias, app in apps.items():
+            print(f"{alias}  {app['name']}")
+    elif options.vault_command == "status":
+        owner = current_owner().partition(" ")[0]
+        active = owner[len(VAULT_PREFIX):] if owner.startswith(VAULT_PREFIX) else "없음"
+        print(f"금고 로그인 진행: {active}")
+    elif options.vault_command == "begin":
+        apps = json.loads((ROOT / "apps.json").read_text())
+        app = apps.get(options.service)
+        if not app:
+            raise ConnectorError("지원 서비스는 iphone-harness vault list에서 확인하세요.")
+        begin_vault(options.service, app["bundle_id"])
+        print(f"{app['name']}을 열었습니다. Rust 금고 창에서만 자격증명을 확인해 아이폰에 직접 입력하고, 로그인 화면을 닫은 뒤 vault finish를 실행하세요.")
+    else:
+        finish_vault()
+        print("금고 로그인 잠금을 해제했습니다.")
+    return 0
+
+
 def run_sequence(options):
     """One line per request. Keep one MCP process and one lease for the entire sequence."""
     held = False
@@ -353,6 +416,12 @@ def parser():
     commands.add_parser("doctor", help="iphone-control 데몬과 연결 진단")
     commands.add_parser("lock", help="직접 MCP를 사용할 때 작업 잠금 획득").add_argument("name")
     commands.add_parser("unlock", help="내 작업 잠금 해제").add_argument("name")
+    vault = commands.add_parser("vault", help="서비스 별칭과 보호된 로그인 인계")
+    vault_commands = vault.add_subparsers(dest="vault_command", required=True)
+    vault_commands.add_parser("list", help="지원 서비스 별칭 조회")
+    vault_commands.add_parser("status", help="로그인 보호 상태 조회")
+    vault_commands.add_parser("begin", help="등록된 앱을 열고 화면 조작을 잠금").add_argument("service")
+    vault_commands.add_parser("finish", help="맥 사용자 인증 후 로그인 잠금 해제")
     tools = commands.add_parser("tools", help="설치된 MCP 기능 목록")
     describe = commands.add_parser("describe", help="기능 설명과 입력 JSON 스키마")
     call = commands.add_parser("call", help="MCP 기능 한 개 호출")
@@ -392,6 +461,8 @@ def run(options):
         print(f"잠금: {current_owner() or '생성 중'}" if LOCK.exists() else "잠금: 없음")
         return 0
     if options.command == "lock":
+        if options.name.startswith(VAULT_PREFIX):
+            raise ConnectorError("금고 로그인 잠금은 vault begin으로 시작합니다.")
         local = backend("devices")
         if local.returncode or not device_id(local.stdout):
             raise ConnectorError(f"{MODEL} 기기가 단독 제어 대상으로 연결되지 않아 잠금을 잡지 않았습니다.")
@@ -399,8 +470,12 @@ def run(options):
         print(f"잠금: {options.name}")
         return 0
     if options.command == "unlock":
+        if options.name.startswith(VAULT_PREFIX):
+            raise ConnectorError("금고 로그인 잠금은 vault finish로 해제합니다.")
         print("해제" if release_lock(options.name) else "잠금 없음")
         return 0
+    if options.command == "vault":
+        return run_vault(options)
     if options.command == "doctor":
         result = backend("doctor")
         print(result.stdout, end="")

@@ -42,6 +42,19 @@ JSONL
 
 기기 조작 전 대상 모델이 한 대만 제어 중인지 검사합니다. `session`은 첫 조작에서 잡은 잠금을 표준 입력 종료까지 유지합니다. 이웃에 기존 `iphone-control` 작업 폴더가 있으면 코레일 감시와 같은 잠금을 씁니다. 직접 MCP를 쓸 때는 `iphone-harness lock codex` 또는 `iphone-harness lock claude`로 잡고, 끝나면 `unlock`을 호출합니다. `sent` 또는 `unknown`으로 끝난 조작은 화면을 확인한 뒤 재시도합니다.
 
+## 서비스별 계정 금고
+
+별도 Rust 앱이 서비스별 아이디와 비밀번호를 이 Mac의 암호화 파일에 저장합니다. 처음 열면 마스터 암호문을 만들고 서비스 별칭으로 계정을 등록합니다.
+
+```bash
+cargo install --path vault --locked
+iphone-harness-vault
+```
+
+에이전트는 `iphone-harness vault list`에서 서비스 별칭을 찾고 `iphone-harness vault begin naver`로 해당 앱을 엽니다. 이 명령은 로그인 인계 동안 하네스의 화면 조회와 조작을 잠급니다. 사용자가 금고 창에서 계정을 확인해 아이폰에서 직접 로그인합니다. 이후 로그인 화면을 닫고 `iphone-harness vault finish`에서 Mac 사용자 인증을 완료하면 작업을 재개할 수 있습니다. `vault status`로 인계 상태를 확인합니다.
+
+금고 데이터 위치와 공개 전 검사는 [보안 문서](SECURITY.md)를 참고하세요.
+
 ## 앱에서 맡길 수 있는 일
 
 | 앱 | 수행 범위 |
