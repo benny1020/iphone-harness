@@ -1,15 +1,14 @@
 ---
 name: iphone-harness
-description: Inspect and operate an authorized iPhone using accessibility elements, device controls, screenshots, persistent MCP sessions and repeatable JSON flows.
+description: Inspect a trusted USB-connected iPhone, list its installed apps, launch an app and verify its visible screen with the local iPhone Harness backend.
 ---
 
 # iPhone Harness
 
-1. Check `iphone-harness status --json` for a selected device and a free lease. If several devices are attached, use an explicitly configured target.
-2. Start with `iphone-harness observe --limit 25`. Use `--filter` to narrow the result. Use a screenshot for unlabeled controls or when an overlay could hide the target.
-3. Use `iphone-harness tools` and `describe <tool>` for the installed backend's capabilities. Prefer element identity, an exact label and a containing row when selecting an actionable control.
-4. Use `call` for one action, `session` for an interactive sequence and `flow <file.json>` for a deterministic plan. Use `flow --dry-run` to check the batch shape before running it. Ask for a final element read only when it is needed.
-5. Check the result before assuming that a tap, text input or navigation succeeded. If delivery is uncertain, inspect the screen before deciding whether to send another action. Use the shared lease when making direct MCP calls.
-6. Get approval before money moves, a message is sent, data is deleted or an account or permission changes. Leave authentication prompts for the device owner. Keep credentials and captures out of chat logs and source control.
+1. Check `iphone-harness status --json`. When more than one USB device is attached, select the intended exact ID.
+2. Start with `iphone-harness observe --limit 20` for visible text. Take a PNG only when needed. Keep captures and account details out of logs.
+3. Use `iphone-harness tools` and `describe <tool>` to check enabled tools. Launch apps by exact bundle ID. Check the screen after a launch.
+4. Use `call` for one request, `session` for connected requests, and `flow <file.json>` for guarded launches and text-based checks. A dry run checks the plan shape without connecting to a phone.
+5. If an action timed out, inspect before deciding to retry. Treat system permission prompts and authentication as user actions.
 
-See the [public command reference](../../README.md#command-reference).
+See the [public README](../../README.md).

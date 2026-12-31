@@ -17,23 +17,14 @@ import sys
 import time
 
 
-BACKEND = Path(os.environ.get("IPHONE_HARNESS_BACKEND", Path.home() / ".local/bin/iphone-control")).expanduser()
-SOCKET = Path(os.environ.get("IPHONE_HARNESS_SOCKET", Path.home() / ".local/share/iphone-control/ctl.sock")).expanduser()
-LOCK = Path(os.environ.get("IPHONE_HARNESS_LOCK", f"{SOCKET.resolve()}.harness-lock")).expanduser()
+ROOT = Path(__file__).resolve().parents[1]
+BUILT_BACKEND = ROOT / "backend/target/release/iphone-harness-backend"
+DEFAULT_BACKEND = BUILT_BACKEND if BUILT_BACKEND.is_file() else Path.home() / ".local/bin/iphone-harness-backend"
+BACKEND = Path(os.environ.get("IPHONE_HARNESS_BACKEND", DEFAULT_BACKEND)).expanduser()
+LOCK = Path(os.environ.get("IPHONE_HARNESS_LOCK", Path.home() / ".local/share/iphone-harness/phone.lock")).expanduser()
 OWNER = LOCK / "owner"
-MODEL = os.environ.get("IPHONE_HARNESS_MODEL")
-DEVICE_ID = os.environ.get("IPHONE_HARNESS_DEVICE")
-DEVICE = re.compile(
-    r"^→ controlled [^\n]*?\((?P<model>[A-Za-z][A-Za-z0-9]*,\d+) iOS [^,\n]*, "
-    r"(?P<udid>[0-9a-fA-F-]+)\)",
-    re.MULTILINE,
-)
-PASSIVE_TOOLS = {"iphone_status", "iphone_list_devices", "iphone_confirm"}
-FLOW_TOOLS = {
-    "iphone_tap", "iphone_tap_element", "iphone_long_press", "iphone_swipe",
-    "iphone_type_text", "iphone_press_button", "iphone_launch_app", "iphone_terminate_app",
-    "iphone_open_url", "iphone_wait_for", "wait",
-}
+PASSIVE_TOOLS = {"iphone_status", "iphone_list_devices"}
+FLOW_TOOLS = {"iphone_launch_app", "iphone_wait_for", "wait"}
 
 
 class ConnectorError(Exception):
@@ -44,28 +35,11 @@ def text_result(result):
     return "\n".join(item["text"] for item in result.get("content", []) if item.get("type") == "text")
 
 
-def selected_device(listing):
-    count = re.search(r"^(\d+) connected\b", listing, re.MULTILINE)
-    matches = list(DEVICE.finditer(listing))
-    if not count or len(matches) != 1:
-        return None
-    device = matches[0].groupdict()
-    if MODEL and device["model"] != MODEL:
-        return None
-    if DEVICE_ID:
-        if device["udid"].casefold() != DEVICE_ID.casefold():
-            return None
-    elif count[1] != "1":
-        return None
-    return device
-
-
-def backend(*args):
-    return subprocess.run(
-        [BACKEND, "--socket", SOCKET, *args],
-        capture_output=True, text=True, timeout=15,
-        env={**os.environ, "IPHONE_CONTROL_LANG": "en"},
-    )
+def backend_status():
+    result = subprocess.run([BACKEND, "status"], capture_output=True, text=True, timeout=10)
+    if result.returncode:
+        raise ConnectorError(result.stderr.strip() or "The backend could not check USB status.")
+    return json.loads(result.stdout)
 
 
 def current_owner():
@@ -78,6 +52,7 @@ def current_owner():
 def take_lock(name):
     if not name or any(char.isspace() for char in name):
         raise ConnectorError("Lease names must be nonempty and contain no whitespace.")
+    LOCK.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         LOCK.mkdir(mode=0o700)
     except FileExistsError:
@@ -174,11 +149,10 @@ class McpClient:
 
 
 @contextmanager
-def mcp_session(developer, timeout):
+def mcp_session(timeout):
     process = subprocess.Popen(
-        [BACKEND, "--socket", SOCKET, "mcp", "--local"],
+        [BACKEND, "mcp"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        env={**os.environ, "IPHONE_CONTROL_LANG": "en", "IPHONE_CONTROL_DEV_TOOLS": "1" if developer else "0"},
     )
     try:
         client = McpClient(process, timeout)
@@ -253,26 +227,6 @@ def positive_seconds(value):
     return seconds
 
 
-class DeviceGuard:
-    def __init__(self, client):
-        self.client = client
-        self.udid = None
-
-    def call(self, name, arguments):
-        if name not in PASSIVE_TOOLS:
-            inventory = self.client.call("iphone_list_devices", {})
-            device = selected_device(text_result(inventory))
-            if inventory.get("isError") or not device:
-                raise ConnectorError("No unambiguous control target. Check status and the device settings.")
-            udid = device["udid"].casefold()
-            if self.udid and self.udid != udid:
-                raise ConnectorError("The selected device changed during this session. Start a new session.")
-            if name == "iphone_select_device" and str(arguments.get("device", "")).casefold() != udid:
-                raise ConnectorError("Select a different device explicitly with iphone-control before reopening the harness.")
-            self.udid = udid
-        return self.client.call(name, arguments)
-
-
 def result_failed(result):
     details = result.get("structuredContent") or {}
     readback = details.get("readback") or {}
@@ -285,8 +239,8 @@ def execute_tool(options, name, arguments):
         raise ConnectorError("--args must be a JSON object.")
     if options.output:
         verify_output(options.output)
-    with (nullcontext() if name in PASSIVE_TOOLS else lease()), mcp_session(options.developer, options.timeout) as client:
-        return DeviceGuard(client).call(name, arguments)
+    with (nullcontext() if name in PASSIVE_TOOLS else lease()), mcp_session(options.timeout) as client:
+        return client.call(name, arguments)
 
 
 def call_tool(options, name, arguments):
@@ -303,7 +257,7 @@ def compile_flow(document, inspect):
         tool = step.get("tool") if isinstance(step, dict) else None
         if not isinstance(tool, str) or tool not in FLOW_TOOLS:
             raise ConnectorError(f"Step {number} needs a tool supported by iphone_batch.")
-    return {"steps": steps, "stop_on_app_change": True, "then": "elements" if inspect else "none"}
+    return {"steps": steps, "then": "elements" if inspect else "none"}
 
 
 def run_flow(options):
@@ -321,8 +275,7 @@ def run_flow(options):
 def run_sequence(options):
     """One line per request. Keep one MCP process and one lease for the entire sequence."""
     held = False
-    with ExitStack() as leases, mcp_session(options.developer, options.timeout) as client:
-        guard = DeviceGuard(client)
+    with ExitStack() as leases, mcp_session(options.timeout) as client:
         for number, line in enumerate(sys.stdin, start=1):
             if not line.strip():
                 continue
@@ -345,7 +298,7 @@ def run_sequence(options):
                 if not held and name not in PASSIVE_TOOLS:
                     leases.enter_context(lease())
                     held = True
-                result = guard.call(name, args)
+                result = client.call(name, args)
                 if output is not None and not result.get("isError"):
                     save_image(result, output)
                 response = {"id": request_id, "result": result, "elapsed_ms": round((time.monotonic() - start) * 1000)}
@@ -363,27 +316,25 @@ def parser():
     commands = cli.add_subparsers(dest="command", required=True)
     status = commands.add_parser("status", help="Check the control target and shared lease")
     status.add_argument("--json", action="store_true")
-    commands.add_parser("doctor", help="Run the backend connection diagnostics")
+    commands.add_parser("doctor", help="Show direct USB connection diagnostics")
     commands.add_parser("lock", help="Acquire the shared lease for a direct MCP client").add_argument("name")
     commands.add_parser("unlock", help="Release a lease acquired with lock").add_argument("name")
     tools = commands.add_parser("tools", help="List the tools advertised by the installed backend")
     describe = commands.add_parser("describe", help="Show a tool's input schema")
     call = commands.add_parser("call", help="Call one MCP tool")
-    observe = commands.add_parser("observe", help="Read a bounded set of accessibility elements")
+    observe = commands.add_parser("observe", help="Read visible screen text with local OCR")
     run = commands.add_parser("session", help="Stream JSON Lines requests over one MCP connection")
     flow = commands.add_parser("flow", help="Run user-supplied steps in one guarded batch")
     for command in (tools, describe, call, observe, run, flow):
         command.add_argument("--timeout", type=positive_seconds, default=120, help="Timeout per MCP request in seconds")
-        command.set_defaults(output=None, developer=False)
-    for command in (tools, describe, call, run):
-        command.add_argument("--developer", action="store_true", help="Enable the backend's developer tools")
+        command.set_defaults(output=None)
     for command in (tools, call, observe, flow):
         command.add_argument("--json", action="store_true", help="Print machine-readable output")
     describe.add_argument("tool")
     call.add_argument("tool")
     call.add_argument("--args", default="{}", help="JSON object. Use '-' to read from standard input")
     call.add_argument("--output", type=Path, help="Save a single screenshot to a new file")
-    observe.add_argument("--filter", default="", help="Match a type, label, name or value")
+    observe.add_argument("--filter", default="", help="Match recognized screen text")
     observe.add_argument("--limit", type=int, default=25, help="Maximum element count")
     flow.add_argument("file", type=Path, help="JSON file containing steps")
     flow.add_argument("--inspect", action="store_true", help="Include the final accessibility elements")
@@ -392,35 +343,28 @@ def parser():
 
 
 def run(options):
-    if options.command == "status":
-        local = backend("devices")
-        target = selected_device(local.stdout) if local.returncode == 0 else None
+    if options.command in {"status", "doctor"}:
+        target = backend_status()
         held = LOCK.exists()
-        if options.json:
-            emit_json({"ready": target is not None, "model": target["model"] if target else None, "lease_held": held})
+        if options.command == "doctor" or options.json:
+            emit_json({**target, "lease_held": held})
         else:
-            print(f"Device: {target['model']} selected" if target else "Device: no unambiguous control target")
+            print(f"Device: {target['model']} selected via USB" if target["ready"] else target["error"])
             print(f"Lease: {current_owner() or 'acquiring'}" if held else "Lease: free")
-        return 0
+        return int(not target["ready"])
     if options.command in {"lock", "unlock"}:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", options.name):
             raise ConnectorError("Use letters, digits, underscores, hyphens or periods for the lease name.")
         name = f"manual-{options.name}"
         if options.command == "lock":
-            local = backend("devices")
-            if local.returncode or not selected_device(local.stdout):
-                raise ConnectorError("No unambiguous control target. Check status before acquiring a lease.")
+            target = backend_status()
+            if not target["ready"]:
+                raise ConnectorError(target["error"])
             take_lock(name)
             print(f"Lease acquired: {options.name}")
         else:
             print("Lease released" if release_lock(name) else "No active lease")
         return 0
-    if options.command == "doctor":
-        result = backend("doctor")
-        print(result.stdout, end="")
-        if result.stderr:
-            print(result.stderr, file=sys.stderr, end="")
-        return result.returncode
     if options.command == "call":
         arguments = json.loads(sys.stdin.read() if options.args == "-" else options.args)
         return call_tool(options, options.tool, arguments)
@@ -432,7 +376,7 @@ def run(options):
         return run_sequence(options)
     if options.command == "flow":
         return run_flow(options)
-    with mcp_session(options.developer, options.timeout) as client:
+    with mcp_session(options.timeout) as client:
         tools = {tool["name"]: tool for tool in client.tools()}
         if options.command == "tools":
             if options.json:

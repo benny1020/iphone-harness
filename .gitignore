@@ -18,3 +18,5 @@ __pycache__/
 *.p12
 *.mobileprovision
 .DS_Store
+
+/backend/target/
