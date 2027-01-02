@@ -3,20 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f8f7f4">
+  <meta name="theme-color" content="#f4f6f9">
   <title>iPhone Harness Studio</title>
   <link rel="stylesheet" href="/studio.css">
   <script src="/studio.js" defer></script>
 </head>
 <body>
   <header class="masthead">
-    <div class="identity"><span class="mark" aria-hidden="true">⌘</span><strong>iPhone Harness</strong><span class="divider"></span><span>Studio</span></div>
+    <div class="identity"><span class="mark" aria-hidden="true"><i></i></span><strong>iPhone Harness</strong><span class="divider"></span><span>Studio</span></div>
     <span class="target" id="target" role="status">Connecting</span>
   </header>
   <main class="workspace">
     <section class="display" aria-labelledby="screen-heading">
       <div class="display-head">
-        <div><h1 id="screen-heading">Screen</h1><p id="screen-status">Waiting for the local session.</p></div>
+        <div><h1 id="screen-heading">Device</h1><p id="screen-status">Waiting for the local session.</p></div>
         <div class="screen-actions">
           <button id="pause" class="quiet" type="button" disabled>Pause</button>
           <button id="save" class="quiet" type="button" disabled>Save PNG</button>
@@ -59,47 +59,47 @@
           </div>
         </div>
       </div>
+      <div class="device-actions" aria-label="Device buttons">
+        <button type="button" data-button="home">Home</button>
+        <button type="button" data-button="lock">Lock</button>
+        <button type="button" data-button="volume_down" aria-label="Volume down">Volume −</button>
+        <button type="button" data-button="volume_up" aria-label="Volume up">Volume +</button>
+      </div>
       <div class="display-footer"><span id="gesture-help">Tap or drag on the screen.</span><span id="dimensions"></span></div>
     </section>
     <aside class="controls" aria-label="iPhone controls">
-      <section class="control-group">
-        <h2>Buttons</h2>
-        <div class="keys">
-          <button type="button" data-button="home"><b aria-hidden="true">⌂</b>Home</button>
-          <button type="button" data-button="lock"><b aria-hidden="true">◫</b>Lock</button>
-          <button type="button" data-button="volume_down"><b aria-hidden="true">−</b>Volume</button>
-          <button type="button" data-button="volume_up"><b aria-hidden="true">+</b>Volume</button>
-        </div>
-      </section>
-      <section class="control-group">
-        <div class="section-head"><h2>Apps</h2><button class="small" id="load-apps" type="button">Refresh list</button></div>
-        <form id="launch">
-          <label for="app">Installed app or bundle ID</label>
-          <div class="input-row"><input id="app" list="apps" maxlength="255" required spellcheck="false" autocomplete="off" placeholder="Choose or enter an app"><datalist id="apps"></datalist><button type="submit" class="primary">Open</button></div>
-        </form>
-      </section>
-      <section class="control-group">
-        <h2>Text and keys</h2>
-        <form id="type">
-          <label for="text">Text for the focused field</label>
-          <div class="input-row"><input id="text" maxlength="500" required autocomplete="off" placeholder="Printable US keyboard text"><button type="submit">Type</button></div>
-        </form>
-        <div class="aux-keys"><button type="button" data-key="backspace">Backspace</button><button type="button" data-key="tab">Tab</button><button type="button" data-key="enter">Return</button></div>
-      </section>
       <section class="control-group flow-group" aria-labelledby="flow-title">
-        <div class="section-head"><h2 id="flow-title">Flow</h2><button class="small" id="record-flow" type="button" aria-pressed="false">Record flow</button></div>
+        <div class="section-head"><h2 id="flow-title">Replay flow</h2><button class="small" id="record-flow" type="button" aria-pressed="false">Record flow</button></div>
         <form id="screen-label">
           <label for="expected-text">Exact text on the phone</label>
           <div class="input-row label-row"><input id="expected-text" maxlength="256" required autocomplete="off" placeholder="Visible screen text"><button type="submit" id="tap-label">Tap label</button><button type="button" id="expect-label">Expect</button></div>
         </form>
         <ol id="flow-steps" aria-label="Recorded steps"></ol>
-        <div class="aux-keys flow-actions"><button type="button" id="run-flow">Run flow</button><button type="button" id="download-flow">Download JSON</button></div>
+        <div class="aux-keys flow-actions"><button type="button" id="run-flow" class="primary">Run flow</button><button type="button" id="download-flow">Download JSON</button></div>
       </section>
       <section class="control-group activity-group">
         <div class="section-head"><h2>Activity</h2><button class="small" id="read" type="button">Read text</button></div>
-        <p id="activity-empty">Actions and screen text appear here.</p>
+        <p id="activity-empty">No actions yet.</p>
         <ol id="activity" aria-live="polite" aria-relevant="additions"></ol>
       </section>
+      <details class="control-group secondary-controls">
+        <summary>Apps and keyboard</summary>
+        <section class="tool-section">
+          <div class="section-head"><h2>Apps</h2><button class="small" id="load-apps" type="button">Refresh list</button></div>
+          <form id="launch">
+            <label for="app">Installed app or bundle ID</label>
+            <div class="input-row"><input id="app" list="apps" maxlength="255" required spellcheck="false" autocomplete="off" placeholder="Choose or enter an app"><datalist id="apps"></datalist><button type="submit" class="primary">Open</button></div>
+          </form>
+        </section>
+        <section class="tool-section">
+          <h2>Text and keys</h2>
+          <form id="type">
+            <label for="text">Text for the focused field</label>
+            <div class="input-row"><input id="text" maxlength="500" required autocomplete="off" placeholder="Printable US keyboard text"><button type="submit">Type</button></div>
+          </form>
+          <div class="aux-keys"><button type="button" data-key="backspace">Backspace</button><button type="button" data-key="tab">Tab</button><button type="button" data-key="enter">Return</button></div>
+        </section>
+      </details>
     </aside>
   </main>
 </body>

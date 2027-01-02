@@ -13,8 +13,11 @@ UPSTREAM_PATH = "upstream/iphone-control"
 UPSTREAM_MANIFEST = "0ec23890e521570babbf60fc9051b37eb8bc246e996863c27dec07b7d58eec36"
 # Approved sample and redacted physical-device demos, pinned to reviewed bytes.
 REVIEWED_MEDIA = {
-    "docs/studio-demo.gif": "665520ba8ddf4e6b33dfd7a21cfbf4af2641e106b99a3bf219ec4cdbd4024976",
-    "docs/studio-device.gif": "98bcf12698aba747f33985c1f969342d2c867d6aa7697d82402415137f8146df",
+    "docs/studio-demo.gif": ("665520ba8ddf4e6b33dfd7a21cfbf4af2641e106b99a3bf219ec4cdbd4024976",),
+    "docs/studio-device.gif": (
+        "98bcf12698aba747f33985c1f969342d2c867d6aa7697d82402415137f8146df",
+        "677ceddd437bbcacc0f6fc8a6002a106a1d8a643a80cf7ff674ca3c58e729564",
+    ),
 }
 PRIVATE_ENDINGS = {".vault", ".age", ".keychain", ".keychain-db", ".pem", ".key", ".p12",
                    ".mobileprovision", ".ipa", ".log", ".jpg", ".jpeg", ".png", ".gif", ".heic", ".mov", ".m4a"}
@@ -35,7 +38,7 @@ def git(*args):
 
 
 def findings(path, data):
-    if path in REVIEWED_MEDIA and hashlib.sha256(data).hexdigest() == REVIEWED_MEDIA[path]:
+    if path in REVIEWED_MEDIA and hashlib.sha256(data).hexdigest() in REVIEWED_MEDIA[path]:
         return
     file = PurePosixPath(path)
     if (file.suffix.lower() in PRIVATE_ENDINGS or file.name.lower().startswith(".env")

@@ -15,7 +15,7 @@ if (/^[a-f0-9]{32}$/.test(fragment)) {
   history.replaceState(null, '', location.pathname);
 }
 const session = sessionStorage.getItem('harness-session');
-const controls = [...document.querySelectorAll('.controls button, .controls input, [data-demo-app]')];
+const controls = [...document.querySelectorAll('.controls button, .controls input, [data-demo-app], [data-button]')];
 let demo = false;
 let ready = false;
 let busy = false;
