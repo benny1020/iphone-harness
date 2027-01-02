@@ -1,6 +1,6 @@
 <h1 align="center">iPhone Harness</h1>
 
-<p align="center"><strong>Control a real iPhone from a local browser, a Rust CLI, or an MCP client.</strong></p>
+<p align="center"><strong>Record and replay UI checks on a real iPhone.</strong></p>
 
 <p align="center">
   <b>English</b> · <a href="README.ko.md">한국어</a><br>
@@ -8,11 +8,16 @@
 </p>
 
 <p align="center">
-  <img src="docs/studio-demo.gif" alt="Studio demo opening Notes, typing into the sample screen, and reading visible text" width="1080"><br>
-  <sub>Interactive Studio demo with a sample phone screen.</sub>
+  <img src="docs/studio-device.gif" alt="Studio records and replays a Settings to Battery flow on a USB-connected iPhone" width="1080"><br>
+  <sub>Recorded on a physical iPhone SE over USB. Personal details are masked.</sub>
 </p>
 
 ## Start
+
+Download the [macOS preview](https://github.com/benny1020/iphone-harness/releases), extract the binary, and run `./iphone-harness studio --demo`.
+
+<details>
+<summary>Build from source</summary>
 
 Build on macOS with Rust 1.89+ and the Xcode Command Line Tools.
 
@@ -25,7 +30,19 @@ export PATH="$PWD/backend/target/release:$PATH"
 iphone-harness studio --demo
 ```
 
+</details>
+
 Open the localhost link printed by Studio. Demo mode runs without a phone. For a real iPhone, connect over USB, approve computer trust, enable Developer Mode for CoreDevice, then run `iphone-harness studio`. Use `iphone-harness status --json` to check the connection.
+
+## Record and replay a check
+
+1. Start Studio and select **Record flow**. Tap the iPhone screen or use **Tap label**.
+2. Enter the text the screen should show and select **Expect**. Studio records a check after it sees that text.
+3. Stop recording and select **Run flow** or **Download JSON**. A failed check stops the remaining steps and leaves the current screen visible in Studio.
+
+The GIF starts from the main Settings screen, checks for Wi-Fi, taps Battery and checks for Low Power Mode. It also shows a replay stopping at step one when started from the Battery screen. [Recorded flow](examples/settings-battery.ko.json)
+
+Use **Download JSON** to save the recorded labels, coordinates and typed text locally. Review the file before sharing it.
 
 ## Capabilities
 
@@ -33,7 +50,7 @@ CLI tools also appear in the local MCP tool list unless the table specifies a se
 
 | Area | What you can do | Where |
 | --- | --- | --- |
-| Studio | Watch the USB screen, tap, hold or drag, open apps, type, press device buttons, read screen text and save a PNG | `studio` |
+| Studio | Watch the USB screen, tap, hold or drag, open apps, type, press device buttons, read screen text, save a PNG and record/replay flows | `studio` |
 | Devices | Enumerate USB devices, pin a specific device, check model and iOS version, read battery and storage values the device exposes | `status`, `iphone_list_devices`, `iphone_device_details`, `iphone_capabilities` |
 | Screen | Capture full or cropped PNGs. Read visible text, positions and confidence. Wait for exact text to appear or disappear | `iphone_screenshot`, `observe`, `iphone_list_elements`, `iphone_wait_for` |
 | Touch | Tap or repeat a tap, hold, swipe, drag, pinch with up to five contacts, tap a visible label, or scroll to an exact label | `iphone_tap`, `iphone_gesture`, `iphone_tap_text`, `iphone_scroll_to_text` |
@@ -116,7 +133,7 @@ Use `IPHONE_HARNESS_DEVICE` to select an exact USB identifier when multiple devi
 
 The Rust binary owns the device connection, tools, Studio server and capture handling. It uses [idevice](https://idevice.wiki/docs/service-reference/connection/coredevice-proxy/) for paired CoreDevice transport. Apple Vision and AVFoundation integrations use Objective-C and Swift. The browser uses bundled HTML, CSS and JavaScript.
 
-[GitHub Actions](https://github.com/benny1020/iphone-harness/actions) builds the Rust binaries and the unsigned iOS companion. USB status and screenshot support have been checked on a physical iPhone SE. The Studio demo validates the browser controls against sample state. Physical verification of the newer input, rotation, recording and app-management routes is tracked separately from builds.
+[GitHub Actions](https://github.com/benny1020/iphone-harness/actions) builds the Rust binaries and the unsigned iOS companion. The README GIF shows USB screenshots, OCR-based taps, a successful replay and a failed starting-screen check on an iPhone SE (3rd generation). Rotation, media capture and app management have separate device and permission requirements. [Sample Studio demo](docs/studio-demo.gif)
 
 ```bash
 cargo test --locked --manifest-path backend/Cargo.toml

@@ -62,6 +62,13 @@ form label {display:block;font-size:11px;color:var(--muted);margin:9px 0 5px}
 .primary:hover:not(:disabled) {background:#362581}
 .aux-keys {display:flex;gap:5px;margin-top:7px}
 .aux-keys button {padding:6px 8px}
+.label-row {grid-template-columns:minmax(0,1fr) auto auto}
+.label-row button {padding-inline:7px}
+#record-flow[aria-pressed="true"] {background:#f8e4ea;border-color:#dbadba;color:#8c3140}
+#flow-steps {padding-left:19px;max-height:105px;overflow:auto;margin:8px 0 0;color:var(--muted);font-size:12px}
+#flow-steps:empty {margin:0}
+#flow-steps li {line-height:1.4;padding:2px 0;overflow-wrap:anywhere}
+.flow-actions {flex-wrap:wrap}
 .activity-group {min-height:102px}
 #activity-empty {font-size:12px;color:var(--muted);margin-top:10px}
 #activity {list-style:none;padding:0;margin:9px 0 0;display:grid;gap:5px;max-height:159px;overflow:auto}

@@ -16,7 +16,7 @@ Touch and keyboard input require the paired CoreDevice display and input service
 
 ## Studio
 
-Studio listens on IPv4 loopback. The terminal prints a session link with a random token in the URL fragment. The browser uses the token for device requests and removes it from the address bar after loading. The server checks the local Host and Origin, limits request bodies, and returns screen data with a no-store policy. Share screenshots or GIFs only after reviewing their contents. The README demo uses sample state generated without a device.
+Studio listens on IPv4 loopback. The terminal prints a session link with a random token in the URL fragment. The browser uses the token for device requests and removes it from the address bar after loading. The server checks the local Host and Origin, limits request bodies, and returns screen data with a no-store policy. Review screenshots, GIFs and recorded flows before sharing them. The README device demo masks account, network and battery usage details.
 
 Browser actions use the CLI's shared device lease. Studio exposes a small set of screen, input and launch operations. Signed installation and removal use the explicit `app` CLI commands with Apple's devicectl.
 

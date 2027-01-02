@@ -26,3 +26,16 @@ jobs:
       - run: cargo test --locked --manifest-path backend/Cargo.toml
       - run: cargo build --release --locked --manifest-path backend/Cargo.toml
       - run: backend/target/release/iphone-harness flow examples/open-settings.json --dry-run
+      - name: Package the macOS binary
+        run: |
+          mkdir -p "$RUNNER_TEMP/iphone-harness-release"
+          package="iphone-harness-macos-$(uname -m).tar.gz"
+          tar -czf "$RUNNER_TEMP/iphone-harness-release/$package" -C backend/target/release iphone-harness
+          cd "$RUNNER_TEMP/iphone-harness-release"
+          shasum -a 256 "$package" > "$package.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: iphone-harness-macos
+          path: ${{ runner.temp }}/iphone-harness-release
+          if-no-files-found: error
+          retention-days: 7

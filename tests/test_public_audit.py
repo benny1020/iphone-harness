@@ -42,7 +42,9 @@ class PublicAuditTests(unittest.TestCase):
         self.assertIn(("external", "unreviewed-submodule"), findings)
 
     def test_reviewed_gif_is_allowed_only_at_its_expected_path(self):
-        demo = (Path(__file__).resolve().parents[1] / "docs/studio-demo.gif").read_bytes()
-        self.assertEqual(list(audit_public.findings("docs/studio-demo.gif", demo)), [])
-        self.assertIn("private-file", audit_public.findings("screen.gif", demo))
-        self.assertIn("unreviewed-binary", audit_public.findings("docs/studio-demo.gif", demo + b"x"))
+        for path in audit_public.REVIEWED_MEDIA:
+            with self.subTest(path=path):
+                demo = (Path(__file__).resolve().parents[1] / path).read_bytes()
+                self.assertEqual(list(audit_public.findings(path, demo)), [])
+                self.assertIn("private-file", audit_public.findings("screen.gif", demo))
+                self.assertIn("unreviewed-binary", audit_public.findings(path, demo + b"x"))

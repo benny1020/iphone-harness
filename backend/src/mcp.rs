@@ -424,6 +424,9 @@ impl Engine {
     }
 
     async fn input_result(&mut self, then: Readback) -> Value {
+        if let Some(connection) = &mut self.connection {
+            connection.input_sent();
+        }
         if !matches!(then, Readback::None) {
             sleep(Duration::from_millis(220)).await;
         }

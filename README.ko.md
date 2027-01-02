@@ -1,6 +1,6 @@
 <h1 align="center">iPhone Harness</h1>
 
-<p align="center"><strong>브라우저, Rust CLI, MCP에서 실제 아이폰을 조종합니다.</strong></p>
+<p align="center"><strong>실제 아이폰에서 한 번 한 조작을 저장하고 다시 실행합니다.</strong></p>
 
 <p align="center">
   <a href="README.md">English</a> · <b>한국어</b><br>
@@ -8,11 +8,16 @@
 </p>
 
 <p align="center">
-  <img src="docs/studio-demo.gif" alt="Studio에서 샘플 메모 앱을 열고 글자를 입력한 뒤 화면 글자를 읽는 데모" width="1080"><br>
-  <sub>샘플 화면으로 실행한 Studio 데모입니다.</sub>
+  <img src="docs/studio-device.gif" alt="USB로 연결한 실제 아이폰에서 설정의 배터리 화면을 열고 흐름을 재실행하는 Studio 데모" width="1080"><br>
+  <sub>실제 iPhone SE를 USB로 연결해 녹화했습니다. 개인정보는 가렸습니다.</sub>
 </p>
 
 ## 시작하기
+
+[Mac용 프리뷰](https://github.com/benny1020/iphone-harness/releases)를 내려받아 압축을 풀고 `./iphone-harness studio --demo`를 실행합니다.
+
+<details>
+<summary>소스에서 빌드</summary>
 
 Mac에서 Rust 1.89 이상과 Xcode Command Line Tools로 빌드합니다.
 
@@ -25,7 +30,19 @@ export PATH="$PWD/backend/target/release:$PATH"
 iphone-harness studio --demo
 ```
 
+</details>
+
 터미널에 표시된 로컬 링크를 열면 아이폰 없이 데모를 쓸 수 있습니다. 실제 아이폰을 쓰려면 USB로 연결해 컴퓨터 신뢰를 승인하고 개발자 모드를 켠 뒤 `iphone-harness studio`를 실행합니다. 연결 상태는 `iphone-harness status --json`으로 확인합니다.
+
+## 조작 녹화부터 다시 실행까지
+
+1. Studio에서 **Record flow**를 누르고 화면을 탭하거나 **Tap label**로 글자를 눌러 이동합니다.
+2. 보여야 하는 글자를 입력하고 **Expect**를 누릅니다. 실제로 글자가 보이면 그 조건이 단계로 저장됩니다.
+3. 녹화를 끝내고 **Run flow** 또는 **Download JSON**을 누릅니다. 실패하면 그 단계에서 멈추고 Studio에 당시 화면이 보입니다.
+
+GIF는 설정 첫 화면 → Wi-Fi 행 확인 → 배터리 열기 → 저전력 모드 글자 확인을 보여줍니다. 배터리 화면에서 곧장 다시 실행했을 때 첫 단계에서 멈추는 장면도 담았습니다. [실기기에서 저장한 흐름](examples/settings-battery.ko.json)
+
+다운로드한 JSON에는 단계에 쓴 글자, 좌표와 입력한 문장이 들어갑니다. 공유 전에 내용을 확인합니다.
 
 ## 지원 기능
 
@@ -33,7 +50,7 @@ iphone-harness studio --demo
 
 | 범위 | 할 수 있는 일 | 명령·도구 |
 | --- | --- | --- |
-| Studio | 브라우저에서 USB 화면 보기, 탭·길게 누르기·드래그, 앱 열기, 입력, 버튼, 화면 글자 읽기, PNG 저장 | `studio` |
+| Studio | 브라우저에서 USB 화면 보기, 탭·길게 누르기·드래그, 앱 열기, 입력, 버튼, 화면 글자 읽기, PNG 저장, 조작 녹화·재실행 | `studio` |
 | 기기 | USB 기기 목록, 기기 고정, 모델·iOS 확인, 기기가 제공하는 배터리·저장공간 조회 | `status`, `iphone_list_devices`, `iphone_device_details`, `iphone_capabilities` |
 | 화면 | 전체·일부 영역 PNG 캡처, 화면 글자·위치·신뢰도, 글자가 나타나거나 사라질 때까지 대기 | `iphone_screenshot`, `observe`, `iphone_list_elements`, `iphone_wait_for` |
 | 터치 | 탭·연속 탭, 길게 누르기, 스와이프, 드래그, 최대 다섯 손가락, 글자로 탭, 글자를 찾을 때까지 스크롤 | `iphone_tap`, `iphone_gesture`, `iphone_tap_text`, `iphone_scroll_to_text` |
@@ -105,4 +122,4 @@ MCP 클라이언트에 Rust 실행 파일의 절대 경로와 `mcp` 인자를 �
 
 Rust 실행 파일이 USB 연결, 도구, Studio 서버와 캡처를 처리합니다. 페어링된 통신에는 [idevice](https://idevice.wiki/docs/service-reference/connection/coredevice-proxy/), Apple Vision·AVFoundation 연결에는 Objective-C·Swift를 씁니다. Studio 화면은 실행 파일에 포함된 HTML·CSS·JavaScript입니다.
 
-[GitHub Actions](https://github.com/benny1020/iphone-harness/actions)에서 Rust 실행 파일과 미서명 iOS 앱을 빌드합니다. 실제 iPhone SE에서 USB 상태 조회와 화면 캡처를 확인했으며, Studio 데모는 샘플 상태로 브라우저 조작을 검증합니다. 새 입력·회전·GIF 기록·앱 관리 경로의 실기기 검증은 빌드 검증과 별개입니다.
+[GitHub Actions](https://github.com/benny1020/iphone-harness/actions)에서 Rust 실행 파일과 미서명 iOS 앱을 빌드합니다. 실제 iPhone SE 3세대에서 USB 화면 캡처, 화면 글자로 탭하기, 흐름 재실행 성공과 잘못된 시작 화면에서의 실패를 확인했습니다. 회전·카메라·앱 관리에는 별도 기기 서비스와 권한이 필요합니다. [아이폰 없이 보는 샘플 데모](docs/studio-demo.gif)

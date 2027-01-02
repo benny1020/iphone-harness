@@ -52,6 +52,23 @@ impl Demo {
         json!({"page": self.page(), "note": self.note, "demo": true, "ready": true})
     }
 
+    fn labels(&self) -> &'static [&'static str] {
+        match self.page() {
+            "weather" => &[
+                "Weather",
+                "Cupertino",
+                "21°",
+                "Partly cloudy",
+                "Hourly forecast",
+            ],
+            "notes" => &["Notes", "Field notes"],
+            "photos" => &["Photos", "Recents"],
+            "settings" => &["Settings", "General", "Display", "Privacy"],
+            "locked" => &["Locked"],
+            _ => &["Weather", "Notes", "Settings", "Photos"],
+        }
+    }
+
     fn call(&mut self, tool: &Value) -> Value {
         let args = &tool["arguments"];
         let mut content = json!({"delivery": "sent", "demo": true});
@@ -61,22 +78,36 @@ impl Demo {
                 "Four demo apps loaded."
             }
             Some("iphone_list_elements") => {
-                let words: &[&str] = match self.page() {
-                    "weather" => &[
-                        "Weather",
-                        "Cupertino",
-                        "21°",
-                        "Partly cloudy",
-                        "Hourly forecast",
-                    ],
-                    "notes" => &["Notes", "Field notes"],
-                    "photos" => &["Photos", "Recents"],
-                    "settings" => &["Settings", "General", "Display", "Privacy"],
-                    "locked" => &["Locked"],
-                    _ => &["Weather", "Notes", "Settings", "Photos"],
-                };
-                content = json!({"items": words.iter().map(|word| json!({"text":word,"confidence":1})).collect::<Vec<_>>()});
+                content = json!({"items": self.labels().iter().map(|word| json!({"text":word,"confidence":1})).collect::<Vec<_>>()});
                 "Demo screen text read."
+            }
+            Some("iphone_wait_for") => {
+                let text = args["text"].as_str().unwrap_or_default();
+                let present = self
+                    .labels()
+                    .iter()
+                    .any(|label| label.eq_ignore_ascii_case(text));
+                if present == (args["disappeared"] == true) {
+                    return json!({"isError":true,"content":[{"type":"text","text":"Expected screen text was not found."}]});
+                }
+                "Demo screen text checked."
+            }
+            Some("iphone_batch") => {
+                let steps = args["steps"].as_array().unwrap();
+                for (index, step) in steps.iter().enumerate() {
+                    let mut arguments = step.as_object().unwrap().clone();
+                    let name = arguments.remove("tool").unwrap();
+                    let result = self.call(&json!({"name": name, "arguments": arguments}));
+                    if result["isError"] == true {
+                        let text = result["content"][0]["text"]
+                            .as_str()
+                            .unwrap_or("Action failed.");
+                        return json!({"isError":true,"content":[{"type":"text","text":format!("Stopped at step {}: {text}", index + 1)}],
+                            "structuredContent":{"failed_step":index + 1,"completed_steps":index}});
+                    }
+                }
+                content = json!({"completed_steps": steps.len()});
+                "Demo flow passed."
             }
             Some("iphone_launch_app") => {
                 if let Some((name, _)) = DEMO_APPS.iter().find(|(_, id)| args["app"] == *id) {
@@ -274,6 +305,8 @@ async fn action(target: &mut Target, request: Value) -> Response {
                 | "iphone_type_text"
                 | "iphone_tap_text"
                 | "iphone_scroll_to_text"
+                | "iphone_wait_for"
+                | "iphone_batch"
         )
     ) {
         return error(StatusCode::BAD_REQUEST, "Choose a Studio control.");
@@ -403,4 +436,21 @@ pub async fn run(demo: bool, port: u16) -> Result<()> {
         })
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_flow_stops_at_a_failed_screen_expectation() {
+        let mut demo = Demo::default();
+        let result = demo.call(&json!({"name":"iphone_batch","arguments":{"steps":[
+            {"tool":"iphone_launch_app","app":"dev.iphoneharness.demo.notes"},
+            {"tool":"iphone_wait_for","text":"Privacy"},
+            {"tool":"iphone_press_button","button":"home"}
+        ]}}));
+        assert_eq!(result["structuredContent"]["failed_step"], 2);
+        assert_eq!(demo.page(), "notes");
+    }
 }

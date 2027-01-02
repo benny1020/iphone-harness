@@ -86,6 +86,15 @@
         </form>
         <div class="aux-keys"><button type="button" data-key="backspace">Backspace</button><button type="button" data-key="tab">Tab</button><button type="button" data-key="enter">Return</button></div>
       </section>
+      <section class="control-group flow-group" aria-labelledby="flow-title">
+        <div class="section-head"><h2 id="flow-title">Flow</h2><button class="small" id="record-flow" type="button" aria-pressed="false">Record flow</button></div>
+        <form id="screen-label">
+          <label for="expected-text">Exact text on the phone</label>
+          <div class="input-row label-row"><input id="expected-text" maxlength="256" required autocomplete="off" placeholder="Visible screen text"><button type="submit" id="tap-label">Tap label</button><button type="button" id="expect-label">Expect</button></div>
+        </form>
+        <ol id="flow-steps" aria-label="Recorded steps"></ol>
+        <div class="aux-keys flow-actions"><button type="button" id="run-flow">Run flow</button><button type="button" id="download-flow">Download JSON</button></div>
+      </section>
       <section class="control-group activity-group">
         <div class="section-head"><h2>Activity</h2><button class="small" id="read" type="button">Read text</button></div>
         <p id="activity-empty">Actions and screen text appear here.</p>

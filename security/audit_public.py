@@ -11,8 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM_PATH = "upstream/iphone-control"
 # Path, mode and blob IDs from the official v0.6.1 tree, commit 92671deaefee.
 UPSTREAM_MANIFEST = "0ec23890e521570babbf60fc9051b37eb8bc246e996863c27dec07b7d58eec36"
-# Studio demo rendered from the bundled sample phone, with no device connected to the renderer.
-STUDIO_DEMO_SHA256 = "665520ba8ddf4e6b33dfd7a21cfbf4af2641e106b99a3bf219ec4cdbd4024976"
+# Approved sample and redacted physical-device demos, pinned to reviewed bytes.
+REVIEWED_MEDIA = {
+    "docs/studio-demo.gif": "665520ba8ddf4e6b33dfd7a21cfbf4af2641e106b99a3bf219ec4cdbd4024976",
+    "docs/studio-device.gif": "98bcf12698aba747f33985c1f969342d2c867d6aa7697d82402415137f8146df",
+}
 PRIVATE_ENDINGS = {".vault", ".age", ".keychain", ".keychain-db", ".pem", ".key", ".p12",
                    ".mobileprovision", ".ipa", ".log", ".jpg", ".jpeg", ".png", ".gif", ".heic", ".mov", ".m4a"}
 RULES = {
@@ -32,7 +35,7 @@ def git(*args):
 
 
 def findings(path, data):
-    if path == "docs/studio-demo.gif" and hashlib.sha256(data).hexdigest() == STUDIO_DEMO_SHA256:
+    if path in REVIEWED_MEDIA and hashlib.sha256(data).hexdigest() == REVIEWED_MEDIA[path]:
         return
     file = PurePosixPath(path)
     if (file.suffix.lower() in PRIVATE_ENDINGS or file.name.lower().startswith(".env")

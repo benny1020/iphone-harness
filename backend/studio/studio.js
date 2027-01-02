@@ -25,11 +25,31 @@ let frameTimer = null;
 let screenUrl = '';
 let frameTag = '';
 let start = null;
+let recording = false;
+const flowSteps = [];
+const recordable = new Set(['iphone_launch_app', 'iphone_tap', 'iphone_tap_text', 'iphone_gesture',
+  'iphone_press_button', 'iphone_press_key', 'iphone_type_text', 'iphone_wait_for']);
 
 function setControls() {
   controls.forEach((control) => { control.disabled = busy || !ready; });
   pause.disabled = demo || !ready || busy;
   save.disabled = !screenUrl || busy || screen.hidden;
+  select('expect-label').disabled = !recording || busy || !ready;
+  select('run-flow').disabled = recording || busy || !ready || !flowSteps.length;
+  select('download-flow').disabled = recording || !flowSteps.length;
+}
+
+function renderFlow() {
+  const button = select('record-flow');
+  button.textContent = recording ? 'Stop recording' : flowSteps.length ? 'New recording' : 'Record flow';
+  button.setAttribute('aria-pressed', String(recording));
+  const steps = flowSteps.map(({ label }) => {
+    const row = document.createElement('li');
+    row.textContent = label;
+    return row;
+  });
+  select('flow-steps').replaceChildren(...steps);
+  setControls();
 }
 
 function log(message, failed = false) {
@@ -131,6 +151,11 @@ async function invoke(name, args = {}, label = '') {
     const message = result.content?.find((block) => block.type === 'text')?.text;
     if (result.isError) throw new Error(message ?? 'The action did not complete.');
     if (label) log(label);
+    if (recording && recordable.has(name)) {
+      flowSteps.push({ step: {tool: name, ...args}, label: label || name });
+      if (flowSteps.length === 20) recording = false;
+      renderFlow();
+    }
     if (demo) await readStatus();
     return result.structuredContent;
   } catch (error) {
@@ -185,6 +210,37 @@ select('type').addEventListener('submit', async (event) => {
   if (field.value && await invoke('iphone_type_text', { text: field.value }, 'Text sent to the focused field.')) {
     field.value = '';
   }
+});
+
+select('record-flow').addEventListener('click', () => {
+  if (!recording) flowSteps.length = 0;
+  recording = !recording;
+  renderFlow();
+});
+select('screen-label').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const text = select('expected-text').value.trim();
+  if (text) invoke('iphone_tap_text', {text}, 'Tapped “' + text + '”');
+});
+select('expect-label').addEventListener('click', () => {
+  const input = select('expected-text');
+  if (!input.reportValidity()) return;
+  const text = input.value.trim();
+  if (text) invoke('iphone_wait_for', {text, timeout: 3}, 'Expect “' + text + '”');
+});
+select('run-flow').addEventListener('click', async () => {
+  const steps = flowSteps.map(({ step }) => step);
+  const result = await invoke('iphone_batch', {steps});
+  if (result) log('Flow passed · ' + steps.length + ' steps');
+});
+select('download-flow').addEventListener('click', () => {
+  const plan = JSON.stringify({steps: flowSteps.map(({ step }) => step)}, null, 2) + '\n';
+  const url = URL.createObjectURL(new Blob([plan], {type: 'application/json'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'iphone-flow.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
 });
 
 function point(event) {

@@ -13,6 +13,8 @@ use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice};
 use idevice::{IdeviceService, IdeviceSocket, ReadWrite, RsdService};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::time::{Instant, sleep_until};
 
 pub struct Usb {
     address: UsbmuxdAddr,
@@ -155,6 +157,7 @@ impl Usb {
             apps: None,
             orientation: None,
             input: None,
+            input_settle_until: None,
         })
     }
 }
@@ -166,6 +169,7 @@ pub struct ConnectionSession {
     apps: Option<AppServiceClient<IdeviceSocket>>,
     orientation: Option<OrientationServiceClient<IdeviceSocket>>,
     input: Option<InputSession>,
+    input_settle_until: Option<Instant>,
 }
 
 impl ConnectionSession {
@@ -234,9 +238,17 @@ impl ConnectionSession {
 
     pub async fn stop_input(&mut self) -> Result<()> {
         if let Some(mut input) = self.input.take() {
+            if let Some(settled_at) = self.input_settle_until.take() {
+                sleep_until(settled_at).await;
+            }
             input.stop().await?;
         }
         Ok(())
+    }
+
+    pub fn input_sent(&mut self) {
+        // Let the device consume the final HID report while its input stream is still active.
+        self.input_settle_until = Some(Instant::now() + Duration::from_millis(220));
     }
 
     pub async fn screenshot(&mut self) -> Result<Vec<u8>> {

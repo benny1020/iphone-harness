@@ -1,0 +1,18 @@
+{
+  "steps": [
+    {
+      "tool": "iphone_wait_for",
+      "text": "Wi-Fi",
+      "timeout": 3
+    },
+    {
+      "tool": "iphone_tap_text",
+      "text": "배터리"
+    },
+    {
+      "tool": "iphone_wait_for",
+      "text": "저전력 모드",
+      "timeout": 3
+    }
+  ]
+}
